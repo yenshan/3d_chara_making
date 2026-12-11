@@ -172,6 +172,23 @@ export class StickFigure {
     this.mesh.updateMatrixWorld(true);
   }
 
+  /**
+   * Pose the figure between two streamed frames (live generation): each frame is
+   * [root x, y, z, then one quaternion xyzw per joint in this.list order]; a in [0, 1].
+   * Only the root moves; the other joints keep their skeleton offsets.
+   */
+  setFrames(f0, f1, a) {
+    const J = this.list.length;
+    for (let i = 0; i < J; i++) {
+      _q0.fromArray(f0, 3 + i * 4);
+      _q1.fromArray(f1, 3 + i * 4);
+      this.list[i].quaternion.slerpQuaternions(_q0, _q1, a);
+    }
+    this.list[0].position.set(
+      f0[0] + (f1[0] - f0[0]) * a, f0[1] + (f1[1] - f0[1]) * a, f0[2] + (f1[2] - f0[2]) * a);
+    this.mesh.updateMatrixWorld(true);
+  }
+
   world(name, out = new THREE.Vector3()) {
     return this.bones[name].getWorldPosition(out);
   }

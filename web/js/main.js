@@ -4,9 +4,13 @@ import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { parseBVH, findLoop } from './bvh.js';
 import { buildStickFigure, SOMA } from './stickman.js';
 import { makeSkirt, makeCape } from './cloth.js';
+import { LiveMotion, liveAvailable } from './live.js';
 
+// live: generated on request by the engine process and steered by the user (Electron only)
 // mode 'loop': find a seamless loop inside the take; 'once': play the whole take, then restart
+const LIVE = 'リアルタイム生成（操作できる）';
 const MOTIONS = {
+  [LIVE]: { live: true, skeleton: 'data/mb_walk_straight.bvh' },
   'MotionBricks: 直進歩行': { file: 'data/mb_walk_straight.bvh', mode: 'loop' },
   'MotionBricks: 曲がる道': { file: 'data/mb_walk_path.bvh', mode: 'once' },
   'MotionBricks: 歩く→走る→歩く': { file: 'data/mb_jog_straight.bvh', mode: 'once' },
@@ -47,9 +51,14 @@ grid.position.y = 0.001;
 scene.add(grid);
 
 // ---------------------------------------------------------------- state
+const params = new URLSearchParams(location.search);
 const state = {
   // ?motion=<substring of a motion name> selects the start-up motion
-  motion: Object.keys(MOTIONS).find((k) => k.includes(new URLSearchParams(location.search).get('motion') ?? '\u0000')) ?? Object.keys(MOTIONS)[0],
+  motion: Object.keys(MOTIONS).find((k) => k.includes(params.get('motion') ?? '\u0000'))
+    ?? Object.keys(MOTIONS)[liveAvailable() ? 0 : 1],
+  run: false,
+  walkSpeed: 1.3,
+  jogSpeed: 2.6,
   speed: 1.0,
   paused: false,
   follow: true,
@@ -62,6 +71,7 @@ const state = {
 const loader = new THREE.FileLoader();
 let fig = null; // built from the first loaded BVH (SOMA skeleton, 77 joints)
 let bvh, loop, frame, rootOffset, skirt, cape, skirtMesh, capeMesh;
+let live = null;      // LiveMotion while the live mode is selected
 let restarting = false;
 const clothMats = {
   skirt: new THREE.MeshStandardMaterial({ color: 0x8a6a45, roughness: 0.9, side: THREE.DoubleSide }),
@@ -126,7 +136,8 @@ const hipsPos = (out = new THREE.Vector3()) => fig.world(SOMA.hips, out);
 
 async function loadMotion(name) {
   const m = MOTIONS[name];
-  const text = await loader.loadAsync(m.file);
+  restarting = true;
+  const text = await loader.loadAsync(m.file ?? m.skeleton);
   bvh = parseBVH(text);
   if (!fig || !fig.matches(bvh)) {
     if (fig) scene.remove(fig.mesh);
@@ -134,6 +145,33 @@ async function loadMotion(name) {
     scene.add(fig.mesh);
     partsInfo.textContent = `関節 ${fig.list.length} / パーツ ${Object.keys(fig.parts).length}`;
   }
+  controlsPanel.show(!!m.live);
+  if (m.live) {
+    try {
+      info.textContent = 'エンジン起動中…（初回はモデルの読み込みに数秒かかります）';
+      live ??= new LiveMotion(fig);
+      await live.start();
+      for (let i = 0; i < 200 && !live.ready(); i++) await new Promise((r) => setTimeout(r, 25));
+      if (!live.ready()) throw new Error('エンジンからフレームが届きません');
+    } catch (err) {
+      console.error(err);
+      live = null;
+      state.motion = Object.keys(MOTIONS)[1];
+      gui.controllersRecursive().forEach((c) => c.updateDisplay());
+      await loadMotion(state.motion);
+      info.textContent = `リアルタイム生成を使えません: ${err.message}`;
+      return;
+    }
+    goal = null;
+    liveTime = 0;
+    loop = null;
+    rootOffset = new THREE.Vector3();
+    info.textContent = 'WASD/矢印: 移動（カメラ基準）  Shift: 走る/歩く  クリック: そこへ歩く';
+    restarting = false;
+    buildGarments();
+    return;
+  }
+  live = null;
   loop = m.mode === 'once' ? { a: 0, b: bvh.frameCount - 1, once: true } : findLoop(bvh);
   frame = loop.a;
   // start at the origin: offset the root so the hips start above (0, 0)
@@ -149,7 +187,7 @@ async function loadMotion(name) {
 // Garments are built around the first pose of the take, then settle for a moment.
 function buildGarments() {
   for (const m of [skirtMesh, capeMesh]) if (m) { scene.remove(m); m.geometry.dispose(); }
-  fig.setPose(bvh, frame, rootOffset);
+  if (live) live.pose(); else fig.setPose(bvh, frame, rootOffset);
   skirt = makeSkirt(fig);
   cape = makeCape(fig);
   skirtMesh = new THREE.Mesh(skirt.geometry, clothMats.skirt);
@@ -178,6 +216,62 @@ gui.add(state, 'wind', 0, 15, 0.5).name('向かい風');
 gui.add(state, 'showColliders').name('肉付き(当たり判定)を表示');
 gui.add(state, 'wireframe').name('布をワイヤー表示').onChange((v) => { clothMats.skirt.wireframe = clothMats.cape.wireframe = v; });
 gui.add({ reset: () => loadMotion(state.motion) }, 'reset').name('リセット');
+const liveFolder = gui.addFolder('操作（リアルタイム生成）');
+liveFolder.add(state, 'run').name('走る（Shiftで反転）');
+liveFolder.add(state, 'walkSpeed', 0.6, 1.9, 0.05).name('歩く速さ m/s');
+liveFolder.add(state, 'jogSpeed', 1.8, 3.4, 0.05).name('走る速さ m/s');
+const controlsPanel = { show: (v) => liveFolder.show(v) };
+
+// ---------------------------------------------------------------- steering (live mode)
+// Keys move relative to the camera; a click on the ground sets a goal to walk to.
+const keys = new Set();
+addEventListener('keydown', (e) => { if (!e.target.closest?.('.lil-gui')) keys.add(e.code); });
+addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('blur', () => keys.clear());
+let goal = null;
+const goalMarker = new THREE.Mesh(new THREE.RingGeometry(0.16, 0.22, 32), new THREE.MeshBasicMaterial({ color: 0xe0592a, side: THREE.DoubleSide }));
+goalMarker.rotation.x = -Math.PI / 2;
+goalMarker.visible = false;
+scene.add(goalMarker);
+const raycaster = new THREE.Raycaster();
+const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+let downAt = null;
+renderer.domElement.addEventListener('pointerdown', (e) => { downAt = e.button === 0 ? [e.clientX, e.clientY] : null; });
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!live || !downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
+  raycaster.setFromCamera(new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1), camera);
+  const hit = raycaster.ray.intersectPlane(groundPlane, new THREE.Vector3());
+  if (hit) goal = hit;
+});
+// ?demo=1: a scripted route (for screenshots / checks without input)
+const DEMO = params.has('demo') ? [[0, 3, 0, 'walk'], [3, 6, 90, 'walk'], [6, 10, 90, 'jog'], [10, 13, 210, 'walk'], [13, 99, 210, 'stop']] : null;
+let liveTime = 0;
+const camFwd = new THREE.Vector3();
+function steer() {
+  let x = 0, z = 0;
+  camera.getWorldDirection(camFwd).setY(0).normalize();
+  const k = (...c) => c.some((n) => keys.has(n));
+  if (k('KeyW', 'ArrowUp')) { x += camFwd.x; z += camFwd.z; }
+  if (k('KeyS', 'ArrowDown')) { x -= camFwd.x; z -= camFwd.z; }
+  if (k('KeyD', 'ArrowRight')) { x -= camFwd.z; z += camFwd.x; }
+  if (k('KeyA', 'ArrowLeft')) { x += camFwd.z; z -= camFwd.x; }
+  const run = state.run !== k('ShiftLeft', 'ShiftRight');
+  let dir = null, gait = 'stop';
+  if (Math.hypot(x, z) > 1e-3) { dir = [x, z]; gait = run ? 'jog' : 'walk'; goal = null; }
+  else if (goal) {
+    const p = hipsPos();
+    const dx = goal.x - p.x, dz = goal.z - p.z, dist = Math.hypot(dx, dz);
+    if (dist < 0.6) goal = null;
+    else { dir = [dx, dz]; gait = run && dist > 2.5 ? 'jog' : 'walk'; }
+  } else if (DEMO) {
+    const [, , deg, g] = DEMO.find(([a, b]) => liveTime >= a && liveTime < b);
+    dir = [Math.sin((deg * Math.PI) / 180), Math.cos((deg * Math.PI) / 180)];
+    gait = g;
+  }
+  goalMarker.visible = !!goal;
+  if (goal) goalMarker.position.set(goal.x, 0.005, goal.z);
+  live.steer(dir, gait, gait === 'jog' ? state.jogSpeed : gait === 'walk' ? state.walkSpeed : 0);
+}
 
 await loadMotion(state.motion);
 
@@ -193,6 +287,13 @@ let fpsT = 0, fpsN = 0;
 function tick() {
   if (state.paused || restarting) return;
   hipsPos(prevPelvis);
+  if (live) {
+    steer();
+    live.advance(DT * state.speed);
+    liveTime += DT * state.speed;
+    stepCloth();
+    return;
+  }
   frame += (DT / bvh.frameTime) * state.speed;
   if (loop.once && frame >= loop.b) {
     // take finished: start over (garments are rebuilt around the first pose)
@@ -209,6 +310,10 @@ function tick() {
     frame = loop.a + (frame - loop.b);
   }
   fig.setPose(bvh, frame, rootOffset);
+  stepCloth();
+}
+
+function stepCloth() {
   updateCapsules();
   // wind blows against the walking direction (relative to the body heading)
   hipsPos(fwd).sub(prevPelvis).setY(0);
@@ -243,7 +348,7 @@ renderer.setAnimationLoop(() => {
   controls.update();
   renderer.render(scene, camera);
   if (fpsN >= 60) {
-    document.getElementById('perf').textContent = `cloth: ${(fpsT / fpsN).toFixed(1)} ms/frame`;
+    document.getElementById('perf').textContent = `cloth: ${(fpsT / fpsN).toFixed(1)} ms/frame` + (live ? ` | ${live.stats()}` : '');
     fpsT = 0; fpsN = 0;
   }
 });
@@ -265,4 +370,4 @@ function setView(name) {
   camera.position.y += u;
   controls.update();
 }
-window.__debug = { get fig() { return fig; }, setView, state, get skirt() { return skirt; }, get cape() { return cape; }, get loop() { return loop; } };
+window.__debug = { get fig() { return fig; }, get live() { return live; }, setView, state, get skirt() { return skirt; }, get cape() { return cape; }, get loop() { return loop; } };

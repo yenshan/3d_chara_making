@@ -1,0 +1,121 @@
+// Live motion: frames generated on request by the MotionBricks engine process (engine/, Rust + Metal),
+// reached through the Electron preload bridge (window.engine). Frames arrive at 30 Hz in batches and
+// are played with interpolation; a few frames are kept ahead so playback never waits for generation.
+
+const LOW_WATER = 6;   // request more when fewer frames than this are queued
+const BATCH = 4;       // frames per request (4 = 133 ms of motion)
+
+export const liveAvailable = () => typeof window.engine?.start === 'function';
+
+export class LiveMotion {
+  constructor(fig) {
+    this.fig = fig;
+    this.fps = 30;
+    this.queue = [];       // Float32Array per frame, in fig.list order: root xyz, then xyzw per joint
+    this.phase = 0;        // position between queue[0] and queue[1], in frames
+    this.pending = false;  // a step request is in flight
+    this.expect = 0;       // engine frame number of the next batch (stale batches are dropped)
+    this.genMs = [];       // recent generation times
+    this.control = { dir: [0, 1], gait: 'stop', speed: 0 };
+    this.sent = null;
+    this.starved = 0;
+  }
+
+  /** Start (or reuse) the engine and map its joints onto the figure. */
+  async start() {
+    if (!liveAvailable()) throw new Error('リアルタイム生成は Electron アプリでのみ使えます（./start.sh）');
+    const r = await window.engine.start();
+    if (!r.ok) throw new Error(r.error);
+    const ready = JSON.parse(r.ready);
+    this.fps = ready.fps;
+    this.loadMs = ready.load_ms;
+    const index = new Map(this.fig.list.map((b, i) => [b.name, i]));
+    this.map = ready.joints.map((n) => {
+      if (!index.has(n)) throw new Error(`engine joint ${n} is not in the figure`);
+      return index.get(n);
+    });
+    if (this.map.length !== this.fig.list.length) throw new Error('engine and figure skeletons differ');
+    if (!LiveMotion.listening) {
+      window.engine.onLine((line) => LiveMotion.current?.onLine(line));
+      LiveMotion.listening = true;
+    }
+    LiveMotion.current = this;
+    this.reset();
+  }
+
+  reset() {
+    this.queue.length = 0;
+    this.phase = 0;
+    this.pending = false;
+    this.expect = 0;
+    this.sent = null;
+    window.engine.send({ cmd: 'reset' });
+    this.sendControl(true);
+    this.request();
+  }
+
+  onLine(line) {
+    const m = JSON.parse(line);
+    if (m.type === 'error') { console.error('[engine]', m.message); this.pending = false; return; }
+    if (m.type !== 'frames') return;
+    this.pending = false;
+    if (m.frame !== this.expect) return; // from before a reset
+    this.expect += m.n;
+    for (const g of m.gens) { this.genMs.push(g); if (this.genMs.length > 30) this.genMs.shift(); }
+    const J = this.map.length, stride = 3 + 4 * J, d = m.data;
+    for (let f = 0; f < m.n; f++) {
+      const o = f * stride, out = new Float32Array(stride);
+      out[0] = d[o]; out[1] = d[o + 1]; out[2] = d[o + 2];
+      for (let k = 0; k < J; k++) {
+        const s = o + 3 + 4 * k, t = 3 + 4 * this.map[k];
+        out[t] = d[s]; out[t + 1] = d[s + 1]; out[t + 2] = d[s + 2]; out[t + 3] = d[s + 3];
+      }
+      this.queue.push(out);
+    }
+  }
+
+  request() {
+    if (this.pending || this.queue.length >= LOW_WATER) return;
+    this.pending = true;
+    window.engine.send({ cmd: 'step', n: BATCH });
+  }
+
+  /** dir: ground direction [x, z] in the viewer's world; gait: walk | jog | stop. */
+  steer(dir, gait, speed) {
+    const c = this.control;
+    if (dir) { const l = Math.hypot(dir[0], dir[1]); if (l > 1e-6) c.dir = [dir[0] / l, dir[1] / l]; }
+    c.gait = gait;
+    c.speed = speed;
+    this.sendControl(false);
+  }
+
+  sendControl(force) {
+    const c = this.control, s = this.sent;
+    const turned = s && (c.dir[0] * s.dir[0] + c.dir[1] * s.dir[1]) < Math.cos((3 * Math.PI) / 180);
+    if (!force && s && !turned && s.gait === c.gait && Math.abs(s.speed - c.speed) < 0.05) return;
+    window.engine.send({ cmd: 'control', dir: c.dir, gait: c.gait, speed: c.speed });
+    this.sent = { dir: [...c.dir], gait: c.gait, speed: c.speed };
+  }
+
+  ready() { return this.queue.length >= 2; }
+
+  /** Advance playback by dt seconds and pose the figure. */
+  advance(dt) {
+    this.request();
+    if (!this.ready()) { this.starved++; return false; }
+    this.phase += dt * this.fps;
+    while (this.phase >= 1 && this.queue.length > 2) { this.queue.shift(); this.phase -= 1; }
+    if (this.phase > 1) { this.phase = 1; this.starved++; } // waiting for the engine: hold the last frame
+    this.fig.setFrames(this.queue[0], this.queue[1], this.phase);
+    this.request();
+    return true;
+  }
+
+  pose() { if (this.ready()) this.fig.setFrames(this.queue[0], this.queue[1], this.phase); }
+
+  stats() {
+    const g = [...this.genMs].sort((a, b) => a - b);
+    const med = g.length ? g[g.length >> 1] : 0;
+    return `生成 ${med.toFixed(1)} ms/回 | 先読み ${this.queue.length} フレーム`;
+  }
+}

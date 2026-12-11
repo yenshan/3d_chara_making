@@ -1,0 +1,338 @@
+//! chara-engine: generates SOMA locomotion with NVIDIA MotionBricks (Rust Metal runtime) on request.
+//!
+//! The Electron app starts this process and talks to it with one JSON object per line.
+//!
+//! Requests (stdin):
+//!   {"cmd":"control","dir":[x,z],"gait":"walk"|"jog"|"stop","speed":1.3}
+//!       steering in the viewer's Y-up world: ground direction (x, z), gait, ground speed in m/s
+//!   {"cmd":"step","n":8}      generate (if needed) and play n frames at 30 Hz, return them
+//!   {"cmd":"reset"}           stand at the origin again
+//!   {"cmd":"quit"}
+//!
+//! Replies (stdout):
+//!   {"type":"ready","fps":30,"joints":[...],"parents":[...],"load_ms":...}
+//!   {"type":"frames","frame":i,"n":n,"gens":[ms...],"data":[...]}
+//!       per frame: root position (3, meters, Y up), root quaternion (4, xyzw, Y up),
+//!       then the local quaternion of every other joint (4 each), in "joints" order
+//!   {"type":"error","message":"..."}
+//! Logs go to stderr.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use motionbricks_rs::config::checkpoint_dir;
+use motionbricks_rs::metal::model::MetalModel;
+use motionbricks_rs::runtime::math::quat_from_axis_angle;
+use motionbricks_rs::runtime::*;
+use serde_json::{Value, json};
+
+const FPS: f32 = MODEL_SAMPLE_RATE; // 30 Hz
+const LEAD_SECONDS: f32 = 1.0;
+const STOP_LEAD: f32 = 0.45;
+const TRANSITION_EARLY_BY: usize = 4;
+const TURN_THRESHOLD_DEG: f32 = 12.0;
+const SPEED_THRESHOLD: f32 = 0.15;
+const WALK: &str = "Neutral_walk_forward_002__A057";
+const JOG: &str = "neutral_jog_ff_180_R_001__A534";
+/// Clip time of the poses used as the moving target (any time inside the steady gait works).
+const TARGET_TIME: f32 = 1.8;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Gait {
+    Walk,
+    Jog,
+    Stop,
+}
+
+impl Gait {
+    fn parse(s: &str) -> Result<Gait> {
+        Ok(match s {
+            "walk" => Gait::Walk,
+            "jog" | "run" => Gait::Jog,
+            "stop" | "stand" => Gait::Stop,
+            _ => bail!("unknown gait {s:?}"),
+        })
+    }
+}
+
+/// Root directory of the MotionBricks checkout (clips live under checkpoints/motions).
+fn mb_root() -> PathBuf {
+    std::env::var_os("CHARA_MB_ROOT").map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../third_party/motionbricks-mlx")
+    })
+}
+
+fn clip_path(name: &str) -> PathBuf {
+    mb_root()
+        .join("checkpoints/motions/soma/locomotion/bs_1d_linear")
+        .join(format!("{name}.bvh"))
+}
+
+/// Four 30 Hz clip poses from `start`, roots moved by `offset * model_to_runtime` (runtime space, Z up).
+fn window(clip: &AnimationBuffer, start: f32, offset: Transform) -> Result<Vec<Vec<Transform>>> {
+    let o = offset * model_to_runtime(ModelRig::Soma);
+    (0..MODEL_POSES_PER_TOKEN)
+        .map(|i| clip.sample(start + i as f32 / FPS, o))
+        .collect()
+}
+
+/// The transform that moves `origin` to the ground origin and turns `heading` (radians) to +X.
+fn canonical(origin: Vec3, heading: f32) -> Transform {
+    Transform::new(
+        Vec3::new(origin.x(), origin.y(), 0.0),
+        quat_from_axis_angle(Vec3::new(0.0, 0.0, 1.0), heading),
+    )
+    .inverse()
+}
+
+fn heading_of(a: Vec3, b: Vec3) -> f32 {
+    (b.y() - a.y()).atan2(b.x() - a.x())
+}
+
+/// Target poses of a steady gait: at the origin, facing +X, scaled to `speed`.
+fn moving_target(clip: &AnimationBuffer, speed: f32) -> Result<Vec<Vec<Transform>>> {
+    let raw = window(clip, TARGET_TIME, Transform::IDENTITY)?;
+    let (a, b) = (raw[0][0].p, raw[MODEL_POSES_PER_TOKEN - 1][0].p);
+    let mut poses = window(clip, TARGET_TIME, canonical(a, heading_of(a, b)))?;
+    adjust_target_pose_speed(&mut poses, speed)?;
+    Ok(poses)
+}
+
+/// Target poses of standing still: the end of the walk clip, which stops; facing +X.
+fn standing_target(walk: &AnimationBuffer) -> Result<Vec<Vec<Transform>>> {
+    let raw = window(walk, TARGET_TIME, Transform::IDENTITY)?;
+    let heading = heading_of(raw[0][0].p, raw[MODEL_POSES_PER_TOKEN - 1][0].p);
+    let t = walk.duration() - 0.3;
+    let stand = window(walk, t, Transform::IDENTITY)?;
+    window(walk, t, canonical(stand[0][0].p, heading))
+}
+
+struct Engine {
+    skeleton: Arc<Skeleton>,
+    walk: AnimationBuffer,
+    jog: AnimationBuffer,
+    player: GeneratedMotionPlayer<MetalModel>,
+    settings: TargetPoseInferenceParams,
+    targets: HashMap<(Gait, i32), Vec<Vec<Transform>>>,
+    to_runtime: Transform,
+    from_runtime: Transform,
+    pose: Vec<Transform>,
+    // control (runtime space)
+    dir: Vec3,
+    gait: Gait,
+    speed: f32,
+    // what the playing motion was generated for
+    generated: Option<(Vec3, Gait, f32)>,
+    frame: u64,
+}
+
+impl Engine {
+    fn load(precision: &str) -> Result<Engine> {
+        let walk_path = clip_path(WALK);
+        let skeleton = Arc::new(
+            load_skeleton_from_bvh(&walk_path, true, true)
+                .with_context(|| format!("loading {}", walk_path.display()))?,
+        );
+        let walk = load_bvh(&walk_path, Some(skeleton.clone()), true)?;
+        let jog = load_bvh(clip_path(JOG), Some(skeleton.clone()), true)?;
+        let model = MetalModel::from_checkpoints_with("soma", checkpoint_dir("soma"), 1, precision)?;
+        let to_runtime = model_to_runtime(ModelRig::Soma);
+        let engine = MotionBricksSomaEngine::new(Some(model), to_runtime)?;
+        let player = GeneratedMotionPlayer::new(engine, &skeleton, 32)?;
+        let mut e = Engine {
+            pose: skeleton.reference_local_transforms().to_vec(),
+            skeleton,
+            walk,
+            jog,
+            player,
+            settings: TargetPoseInferenceParams::new(TRANSITION_EARLY_BY, 4),
+            targets: HashMap::new(),
+            to_runtime,
+            from_runtime: to_runtime.inverse(),
+            dir: Vec3::new(1.0, 0.0, 0.0),
+            gait: Gait::Stop,
+            speed: 0.0,
+            generated: None,
+            frame: 0,
+        };
+        e.reset()?;
+        Ok(e)
+    }
+
+    fn target(&mut self, gait: Gait, speed: f32) -> Result<&Vec<Vec<Transform>>> {
+        let key = (gait, (speed * 10.0).round() as i32);
+        if !self.targets.contains_key(&key) {
+            let t = match gait {
+                Gait::Walk => moving_target(&self.walk, speed)?,
+                Gait::Jog => moving_target(&self.jog, speed)?,
+                Gait::Stop => standing_target(&self.walk)?,
+            };
+            self.targets.insert(key, t);
+        }
+        Ok(&self.targets[&key])
+    }
+
+    /// Stand at the origin, facing the viewer's +Z (the runtime direction of the viewer's +Z).
+    fn reset(&mut self) -> Result<()> {
+        let facing = self.viewer_dir_to_runtime(0.0, 1.0);
+        let stand = self.target(Gait::Stop, 0.0)?.clone();
+        let placed = place_target_poses(Vec3::ZERO, facing, &stand);
+        self.pose = placed[MODEL_POSES_PER_TOKEN - 1].clone();
+        self.player.seed_history_from_pose(&self.pose)?;
+        self.dir = facing;
+        self.gait = Gait::Stop;
+        self.speed = 0.0;
+        self.generated = None;
+        self.frame = 0;
+        Ok(())
+    }
+
+    /// A ground direction of the viewer (Y up; x, z) in runtime space (Z up; x, y).
+    fn viewer_dir_to_runtime(&self, x: f32, z: f32) -> Vec3 {
+        let v = self.to_runtime.vector(Vec3::new(x, 0.0, z));
+        Vec3::new(v.x(), v.y(), 0.0).normalize()
+    }
+
+    fn control(&mut self, req: &Value) -> Result<()> {
+        if let Some(d) = req.get("dir").and_then(Value::as_array) {
+            let (x, z) = (num(d.first())?, num(d.get(1))?);
+            if x * x + z * z > 1e-8 {
+                self.dir = self.viewer_dir_to_runtime(x, z);
+            }
+        }
+        if let Some(g) = req.get("gait").and_then(Value::as_str) {
+            self.gait = Gait::parse(g)?;
+        }
+        if let Some(s) = req.get("speed").and_then(Value::as_f64) {
+            self.speed = (s as f32).clamp(0.0, 4.0);
+        }
+        Ok(())
+    }
+
+    /// Generate when nothing is playing, the steering changed, or the transition point is near.
+    fn maybe_generate(&mut self, dt: f32) -> Result<Option<f64>> {
+        let speed = if self.gait == Gait::Stop { 0.0 } else { self.speed };
+        let changed = match self.generated {
+            None => true,
+            Some((d, g, s)) => {
+                g != self.gait
+                    || d.dot(self.dir).clamp(-1.0, 1.0).acos().to_degrees() > TURN_THRESHOLD_DEG
+                    || (s - speed).abs() > SPEED_THRESHOLD
+            }
+        };
+        if !changed && self.player.time_to_transition() > dt as f64 {
+            return Ok(None);
+        }
+        let root = self.pose[0].p;
+        let position = Vec3::new(root.x(), root.y(), 0.0);
+        let lead = match (self.gait, self.generated) {
+            // first stop request: a short step to come to a halt; afterwards stay in place
+            (Gait::Stop, Some((_, g, _))) if g != Gait::Stop => STOP_LEAD,
+            (Gait::Stop, _) => 0.0,
+            _ => speed * LEAD_SECONDS,
+        };
+        let ground = position + self.dir * lead;
+        let (dir, gait) = (self.dir, self.gait);
+        let target = place_target_poses(ground, dir, self.target(gait, speed)?);
+        let settings = self.settings.clone();
+        let t0 = Instant::now();
+        self.player.generate(&target, &settings, None)?;
+        self.generated = Some((dir, gait, speed));
+        Ok(Some(t0.elapsed().as_secs_f64() * 1e3))
+    }
+
+    fn step(&mut self, n: usize) -> Result<String> {
+        let dt = 1.0 / FPS;
+        let mut gens = Vec::new();
+        let mut data = String::with_capacity(n * self.pose.len() * 4 * 9);
+        for _ in 0..n {
+            if let Some(ms) = self.maybe_generate(dt)? {
+                gens.push(ms);
+            }
+            self.player.sample_into(dt, &mut self.pose)?;
+            self.player.record_pose(dt, &self.pose)?;
+            // root back to the viewer's Y-up space; the other joints are local to their parents
+            let root = self.from_runtime * self.pose[0];
+            for v in root.p.0.iter().chain(root.q.iter()) {
+                write!(data, "{v:.5},")?;
+            }
+            for t in &self.pose[1..] {
+                for v in &t.q {
+                    write!(data, "{v:.5},")?;
+                }
+            }
+            self.frame += 1;
+        }
+        data.pop();
+        let gens: Vec<String> = gens.iter().map(|g| format!("{g:.1}")).collect();
+        Ok(format!(
+            "{{\"type\":\"frames\",\"frame\":{},\"n\":{n},\"gens\":[{}],\"data\":[{data}]}}",
+            self.frame - n as u64,
+            gens.join(",")
+        ))
+    }
+}
+
+fn num(v: Option<&Value>) -> Result<f32> {
+    v.and_then(Value::as_f64)
+        .map(|x| x as f32)
+        .context("expected a number")
+}
+
+fn main() -> Result<()> {
+    let precision = std::env::args().nth(1).unwrap_or_else(|| "bfloat16".into());
+    let t0 = Instant::now();
+    let mut engine = Engine::load(&precision)?;
+    // the first generation is slower (kernel set-up): do it now, not on the first request
+    engine.gait = Gait::Walk;
+    engine.speed = 1.3;
+    let warm = engine.maybe_generate(0.0)?.unwrap_or(0.0);
+    engine.reset()?;
+    let load_ms = t0.elapsed().as_secs_f64() * 1e3;
+    eprintln!("chara-engine: {precision}, ready in {load_ms:.0} ms (first generation {warm:.1} ms)");
+
+    let mut out = io::stdout().lock();
+    let names = engine.skeleton.joint_names();
+    let ready = json!({
+        "type": "ready",
+        "fps": FPS,
+        "precision": precision,
+        "joints": names,
+        "parents": engine.skeleton.parent_indices(),
+        "load_ms": load_ms,
+    });
+    writeln!(out, "{ready}")?;
+    out.flush()?;
+
+    for line in io::stdin().lock().lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply: Result<Option<String>> = (|| {
+            let req: Value = serde_json::from_str(&line)?;
+            match req.get("cmd").and_then(Value::as_str) {
+                Some("control") => engine.control(&req).map(|_| None),
+                Some("step") => {
+                    let n = req.get("n").and_then(Value::as_u64).unwrap_or(1).clamp(1, 120);
+                    engine.step(n as usize).map(Some)
+                }
+                Some("reset") => engine.reset().map(|_| None),
+                Some("quit") => std::process::exit(0),
+                other => bail!("unknown cmd {other:?}"),
+            }
+        })();
+        match reply {
+            Ok(Some(s)) => writeln!(out, "{s}")?,
+            Ok(None) => {}
+            Err(e) => writeln!(out, "{}", json!({"type": "error", "message": format!("{e:#}")}))?,
+        }
+        out.flush()?;
+    }
+    Ok(())
+}

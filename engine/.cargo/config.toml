@@ -1,0 +1,7 @@
+# Share model-rs's build directory, so the MLX build (several minutes) is done once.
+[build]
+target-dir = "../third_party/motionbricks-mlx/model-rs/target"
+
+[env]
+MLX_RS_METAL_PATH = { value = "../third_party/motionbricks-mlx/model-rs/target/mlx-metal", relative = true }
+DEVELOPER_DIR = "/Applications/Xcode.app/Contents/Developer"

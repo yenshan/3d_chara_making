@@ -2,17 +2,30 @@
 
 ## 起動
 ```
-./start.sh              # Electron アプリとして起動（初回は自動で npm install）
-./start.sh --web        # ブラウザで開く（http://127.0.0.1:8765/、別ポートは ./start.sh --web 9000）
-npm test                # ブラウザ無しでリターゲットと布の安定性を検証
+./start.sh                 # Electron アプリとして起動（初回は自動で npm install）
+./start.sh --build-engine  # リアルタイム生成エンジン（Rust）をビルド（下記の MotionBricks 準備の後、初回は約5分）
+./start.sh --web           # ブラウザで開く（http://127.0.0.1:8765/。リアルタイム生成は使えない）
+npm test                   # ブラウザ無しで再生精度・布の安定性・エンジン（ビルド済みなら）を検証
 ```
+
+## リアルタイム生成（操作できる）
+「歩き方」の既定。操作に合わせて MotionBricks がその場で動きを生成する（M1で1回あたり約13〜19ms、1回で約1秒分）。
+- WASD／矢印キー: カメラから見た向きに歩く。Shift を押している間は走る（「走る」をオンにすると逆）
+- 地面をクリック: そこまで歩いて止まる
+- 何も押さない: 立ち止まる
+- 歩く速さ・走る速さはパネルで変更
+
+仕組み: 画面（`web/`）は Electron のプリロード（`electron/preload.cjs`）経由で、Electron が裏で起動する
+生成エンジン `engine/`（Rust、MotionBricks の Metal 実装 `model-rs` を使用。Python 不要）と JSON 行でやり取りする。
+画面は数フレーム先まで先読みして補間再生し、足りなくなる前に次を要求する。
 three.js はローカル（`web/vendor/three` → `node_modules/three`）から読み込むのでオフラインで動く。
 
 ### スクリーンショット（動作確認用）
 ```
 CHARA_SCREENSHOT=/tmp/shot.png CHARA_VIEWS=front,side,back npx electron .
 ```
-起動6秒後に指定の視点（front/side/back/top/legs）で撮影して終了する。
+起動6秒後（`CHARA_SCREENSHOT_DELAY` ミリ秒で変更）に指定の視点（front/side/back/top/legs/face/hand）で撮影して終了する。
+`CHARA_MOTION=<歩き方の名前の一部>` で歩き方を選び、`CHARA_DEMO=1` でリアルタイム生成を決まったルート（歩く→曲がる→走る→止まる）で動かす。
 
 ## MotionBricks（NVIDIAのモーション生成AI）でモーションを作る
 MLX版（Apple Silicon用）を `third_party/` に入れて使う。初回のみ:
@@ -23,7 +36,9 @@ uv sync --package motionbricks-mlx
 uv run --package motionbricks-mlx motionbricks-mlx download --model soma --clips   # 重み約0.8GB
 cd ../..
 ```
-生成（`web/data/mb_*.bvh` に書き出し。M1で1回の生成あたり約26ms）:
+（リアルタイム生成だけなら Python は不要: `third_party/motionbricks-mlx/model-rs/scripts/download_weights.sh soma` と `... clips` でも重みとクリップを取得できる。エンジンのビルドには Rust 1.88 以上と Xcode が必要）
+
+あらかじめ決めたシナリオを BVH として生成する場合（`web/data/mb_*.bvh` に書き出し。M1で1回の生成あたり約26ms）:
 ```
 uv run --project third_party/motionbricks-mlx --package motionbricks-mlx python scripts/mb_generate.py
 ```
@@ -35,8 +50,11 @@ uv run --project third_party/motionbricks-mlx --package motionbricks-mlx python 
 | `web/js/bvh.js` | BVH読み込み（関節ごとのローカル回転と、ワールド位置）・ループ区間の自動検出 |
 | `web/js/stickman.js` | MotionBricks（SOMA）の77関節すべてを持つ棒人間。BVHの骨格から組み立て、関節ごとに独立したパーツ（棒＋関節球、頭は球＋目・鼻・あご）。BVHの関節回転をそのまま再生する |
 | `web/js/cloth.js` | 布ソルバー（XPBD・サブステップ・テーパー付きカプセル衝突・摩擦）とスカート／マント生成 |
-| `web/js/main.js` | シーン・UI・ループ |
-| `electron/main.cjs` | Electron本体。`app://` プロトコルで `web/` を配信（サンドボックス有効、外部リンクは既定ブラウザで開く） |
+| `web/js/live.js` | リアルタイム生成の受け口（エンジンへの要求・先読みキュー・補間再生） |
+| `web/js/main.js` | シーン・UI・操作（キー・クリック）・ループ |
+| `electron/main.cjs` | Electron本体。`app://` プロトコルで `web/` を配信（サンドボックス有効、外部リンクは既定ブラウザで開く）。生成エンジンを子プロセスとして起動・中継 |
+| `electron/preload.cjs` | 画面に `window.engine`（start / send / onLine）だけを公開する |
+| `engine/` | 生成エンジン（Rust）。操作（向き・歩き/走り/停止・速さ）を受け、SOMA 77関節のフレームを返す |
 | `scripts/mb_generate.py` | MotionBricksで移動モーションを生成し、SOMA骨格のBVHに書き出す |
 | `scripts/test_sim.mjs` | ブラウザ無しで77関節の再生精度・接地・布の安定性を検証 (`node scripts/test_sim.mjs`) |
 

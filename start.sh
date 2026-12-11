@@ -1,10 +1,29 @@
 #!/bin/bash
 # 歩行＋布シミュ試作を起動する
 #   ./start.sh               Electron アプリとして起動
-#   ./start.sh --web [PORT]  ブラウザで開く（ローカルサーバー、既定ポート 8765）
+#   ./start.sh --web [PORT]  ブラウザで開く（ローカルサーバー、既定ポート 8765。リアルタイム生成は使えない）
+#   ./start.sh --build-engine  リアルタイム生成エンジン（engine/, Rust）をビルドする
 set -e
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
+
+if [ "$1" == "--build-engine" ]; then
+  # model-rs needs Rust >= 1.88: use the first rustc on PATH or in rustup's toolchains that is new enough
+  pick=""
+  for rc in "$(command -v rustc)" "$HOME"/.rustup/toolchains/*/bin/rustc; do
+    [ -x "$rc" ] || continue
+    v="$("$rc" --version | awk '{print $2}')"
+    if [ "$(printf '%s\n1.88.0\n' "$v" | sort -V | head -1)" == "1.88.0" ]; then pick="$rc"; break; fi
+  done
+  if [ -z "$pick" ]; then
+    echo "Rust 1.88 以上が必要です（rustup toolchain install stable など）"; exit 1
+  fi
+  echo "rustc: $pick ($("$pick" --version))"
+  export RUSTC="$pick"; CARGO="$(dirname "$pick")/cargo"
+  [ -x "$CARGO" ] || CARGO=cargo
+  cd engine
+  exec "$CARGO" build --release
+fi
 
 if [ ! -d node_modules/electron ] || [ ! -d node_modules/three ]; then
   echo "初回セットアップ: npm install を実行します"

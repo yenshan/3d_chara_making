@@ -2,6 +2,8 @@
 // and the cloth stays stable while walking.  Run: npm test
 import fs from 'node:fs';
 import path from 'node:path';
+import readline from 'node:readline';
+import { spawn } from 'node:child_process';
 import * as THREE from 'three';
 import { parseBVH, findLoop } from '../web/js/bvh.js';
 import { buildStickFigure, SOMA } from '../web/js/stickman.js';
@@ -85,4 +87,61 @@ const s = stats(skirt), c = stats(cape);
 check(s.nan === 0 && c.nan === 0, 'no NaN in cloth after 10 s');
 check(s.maxStretch < 1.5 && c.maxStretch < 1.5, `cloth stretch bounded (skirt ${s.maxStretch.toFixed(3)}, cape ${c.maxStretch.toFixed(3)})`);
 console.log(`  info ${ms.toFixed(2)} ms/frame (pose + both cloths), hips now ${fig.world(SOMA.hips).toArray().map((x) => x.toFixed(2)).join(', ')}`);
+
+// ---------------------------------------------------------------- live engine (engine/, Rust)
+const ENGINE = path.join(WEB, '..', 'third_party', 'motionbricks-mlx', 'model-rs', 'target', 'release', 'chara-engine');
+if (!fs.existsSync(ENGINE)) {
+  console.log('\nlive engine: skipped (not built: ./start.sh --build-engine)');
+} else {
+  console.log('\nlive engine');
+  const proc = spawn(ENGINE, ['bfloat16'], { stdio: ['pipe', 'pipe', 'ignore'] });
+  const it = readline.createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
+  const next = async () => JSON.parse((await it.next()).value);
+  const send = (o) => proc.stdin.write(JSON.stringify(o) + '\n');
+  const ready = await next();
+  const index = new Map(fig.list.map((b, i) => [b.name, i]));
+  check(ready.joints.length === fig.list.length && ready.joints.every((n) => index.has(n)),
+    `engine skeleton = figure skeleton (${ready.joints.length} joints), ready in ${Math.round(ready.load_ms)} ms`);
+  const J = ready.joints.length, stride = 3 + 4 * J;
+  const toFig = (d, o) => {
+    const out = new Float32Array(stride);
+    out.set(d.slice(o, o + 3));
+    for (let k = 0; k < J; k++) out.set(d.slice(o + 3 + 4 * k, o + 7 + 4 * k), 3 + 4 * index.get(ready.joints[k]));
+    return out;
+  };
+  // walk +Z, turn to walk +X, jog +X, stop (viewer coordinates)
+  const plan = [['walk', [0, 1], 1.3], ['walk', [1, 0], 1.3], ['jog', [1, 0], 2.6], ['stop', [1, 0], 0]];
+  const gens = [];
+  let finite = true, lowToe = 9, highToe = -9;
+  const moved = [];
+  for (const [gait, dir, speed] of plan) {
+    send({ cmd: 'control', gait, dir, speed });
+    let first = null, last = null;
+    for (let i = 0; i < 90 / 6; i++) {
+      send({ cmd: 'step', n: 6 });
+      const m = await next();
+      gens.push(...m.gens);
+      for (let f = 0; f < m.n; f++) {
+        const fr = toFig(m.data, f * stride);
+        if (fr.some((v) => !Number.isFinite(v))) finite = false;
+        fig.setFrames(fr, fr, 0);
+        const toe = Math.min(fig.world('LeftToeBase').y, fig.world('RightToeBase').y);
+        lowToe = Math.min(lowToe, toe); highToe = Math.max(highToe, toe);
+        const hp = fig.world(SOMA.hips);
+        first ??= hp; last = hp;
+      }
+    }
+    moved.push({ gait, dir, d: last.clone().sub(first).setY(0) });
+  }
+  proc.kill();
+  check(finite, 'all generated frames finite');
+  const [w1, w2, jog, stop] = moved;
+  check(w1.d.z > 2.0 && Math.abs(w1.d.x) < 0.5, `walk +Z goes +Z (${w1.d.x.toFixed(2)}, ${w1.d.z.toFixed(2)} m in 3 s)`);
+  check(w2.d.x > 1.5 && Math.abs(w2.d.z) < 1.0, `turn, walk +X goes +X (${w2.d.x.toFixed(2)}, ${w2.d.z.toFixed(2)} m)`);
+  check(jog.d.x / 3 > 2.0, `jog is faster (${(jog.d.x / 3).toFixed(2)} m/s, asked 2.6)`);
+  check(stop.d.length() < 0.8, `stop comes to a halt (${stop.d.length().toFixed(2)} m in 3 s)`);
+  check(lowToe > -0.05 && lowToe < 0.05, `feet on the ground (lowest toe ${lowToe.toFixed(3)} m)`);
+  gens.sort((a, b) => a - b);
+  console.log(`  info ${gens.length} generations, median ${gens[gens.length >> 1]} ms, max ${gens.at(-1)} ms`);
+}
 process.exit(failed ? 1 : 0);
