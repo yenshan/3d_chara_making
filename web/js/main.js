@@ -2,8 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { parseBVH, findLoop } from './bvh.js';
-import { Retargeter } from './character.js';
-import { buildStickFigure } from './stickman.js';
+import { buildStickFigure, SOMA } from './stickman.js';
 import { makeSkirt, makeCape } from './cloth.js';
 
 // mode 'loop': find a seamless loop inside the take; 'once': play the whole take, then restart
@@ -61,10 +60,8 @@ const state = {
   wireframe: false,
 };
 const loader = new THREE.FileLoader();
-const char = buildStickFigure();
-scene.add(char.mesh);
-
-let bvh, loop, retarget, frame, rootOffset, skirt, cape, skirtMesh, capeMesh;
+let fig = null; // built from the first loaded BVH (SOMA skeleton, 77 joints)
+let bvh, loop, frame, rootOffset, skirt, cape, skirtMesh, capeMesh;
 let restarting = false;
 const clothMats = {
   skirt: new THREE.MeshStandardMaterial({ color: 0x8a6a45, roughness: 0.9, side: THREE.DoubleSide }),
@@ -72,28 +69,28 @@ const clothMats = {
 };
 
 // ---------------------------------------------------------------- colliders
-const B = char.bones;
+// The stick figure has no flesh: the cloth collides with these "body volume" capsules.
 const CAPS = [
-  // [bone A, bone B (or 'tail'), r0, r1]
-  ['thigh_l', 'thigh_r', 0.085, 0.085],           // hips
-  ['spine_01', 'spine_03', 0.115, 0.12],          // belly / back
-  ['spine_03', 'neck_01', 0.12, 0.07],            // chest / upper back
-  ['thigh_l', 'calf_l', 0.085, 0.052],
-  ['thigh_r', 'calf_r', 0.085, 0.052],
-  ['calf_l', 'foot_l', 0.052, 0.04],
-  ['calf_r', 'foot_r', 0.052, 0.04],
-  ['upperarm_l', 'lowerarm_l', 0.048, 0.04],
-  ['upperarm_r', 'lowerarm_r', 0.048, 0.04],
-  ['lowerarm_l', 'hand_l', 0.038, 0.03],
-  ['lowerarm_r', 'hand_r', 0.038, 0.03],
+  // [joint A, joint B, r0, r1, torso?]
+  [SOMA.thighL, SOMA.thighR, 0.085, 0.085],          // hips
+  [SOMA.waist, SOMA.chest, 0.115, 0.12, true],       // belly / back
+  [SOMA.chest, SOMA.neck, 0.12, 0.07, true],         // chest / upper back
+  [SOMA.thighL, SOMA.kneeL, 0.085, 0.052],
+  [SOMA.thighR, SOMA.kneeR, 0.085, 0.052],
+  [SOMA.kneeL, SOMA.ankleL, 0.052, 0.04],
+  [SOMA.kneeR, SOMA.ankleR, 0.052, 0.04],
+  [SOMA.shoulderL, SOMA.elbowL, 0.048, 0.04],
+  [SOMA.shoulderR, SOMA.elbowR, 0.048, 0.04],
+  [SOMA.elbowL, SOMA.wristL, 0.038, 0.03],
+  [SOMA.elbowR, SOMA.wristR, 0.038, 0.03],
 ];
-const capsules = CAPS.map(([a, b, r0, r1]) => ({ a, b, r0, r1, torso: a.startsWith('spine'), a0: new THREE.Vector3(), b0: new THREE.Vector3(), a1: new THREE.Vector3(), b1: new THREE.Vector3() }));
+const capsules = CAPS.map(([a, b, r0, r1, torso]) => ({ a, b, r0, r1, torso: !!torso, a0: new THREE.Vector3(), b0: new THREE.Vector3(), a1: new THREE.Vector3(), b1: new THREE.Vector3() }));
 const skirtCaps = () => capsules.filter((c) => !c.torso);
 function updateCapsules(first = false) {
   for (const c of capsules) {
     if (!first) { c.a0.copy(c.a1); c.b0.copy(c.b1); }
-    B[c.a].getWorldPosition(c.a1);
-    B[c.b].getWorldPosition(c.b1);
+    fig.world(c.a, c.a1);
+    fig.world(c.b, c.b1);
     if (first) { c.a0.copy(c.a1); c.b0.copy(c.b1); }
   }
 }
@@ -125,72 +122,51 @@ function drawColliders() {
 }
 
 // ---------------------------------------------------------------- setup per motion
-function resetPose() {
-  // rest pose so the garments are built around an un-posed body
-  for (const b of Object.values(B)) b.quaternion.identity();
-  B.pelvis.position.copy(char.head.pelvis).sub(char.head.Root);
-  char.mesh.updateMatrixWorld(true);
-}
+const hipsPos = (out = new THREE.Vector3()) => fig.world(SOMA.hips, out);
 
 async function loadMotion(name) {
   const m = MOTIONS[name];
   const text = await loader.loadAsync(m.file);
   bvh = parseBVH(text);
+  if (!fig || !fig.matches(bvh)) {
+    if (fig) scene.remove(fig.mesh);
+    fig = buildStickFigure(bvh);
+    scene.add(fig.mesh);
+    partsInfo.textContent = `関節 ${fig.list.length} / パーツ ${Object.keys(fig.parts).length}`;
+  }
   loop = m.mode === 'once' ? { a: 0, b: bvh.frameCount - 1, once: true } : findLoop(bvh);
-  retarget = new Retargeter(char, bvh);
   frame = loop.a;
-  rootOffset = new THREE.Vector3();
-  // start the walk at the origin
-  const startHip = new THREE.Vector3();
-  retarget.apply(frame, rootOffset);
-  startHip.copy(B.pelvis.position);
-  rootOffset.set(-startHip.x, 0, -startHip.z);
+  // start at the origin: offset the root so the hips start above (0, 0)
+  fig.setPose(bvh, frame, null);
+  const h = hipsPos();
+  rootOffset = new THREE.Vector3(-h.x, 0, -h.z);
   const secs = ((loop.b - loop.a) * bvh.frameTime).toFixed(2);
   info.textContent = loop.once ? `通し再生: ${secs} s（終わると最初から）` : `ループ: frames ${loop.a}–${loop.b} (${secs} s)`;
   restarting = false;
   buildGarments();
 }
 
+// Garments are built around the first pose of the take, then settle for a moment.
 function buildGarments() {
   for (const m of [skirtMesh, capeMesh]) if (m) { scene.remove(m); m.geometry.dispose(); }
-  resetPose();
-  skirt = makeSkirt(char);
-  cape = makeCape(char);
+  fig.setPose(bvh, frame, rootOffset);
+  skirt = makeSkirt(fig);
+  cape = makeCape(fig);
   skirtMesh = new THREE.Mesh(skirt.geometry, clothMats.skirt);
   capeMesh = new THREE.Mesh(cape.geometry, clothMats.cape);
   for (const m of [skirtMesh, capeMesh]) { m.castShadow = m.receiveShadow = true; m.frustumCulled = false; scene.add(m); }
-  // settle in rest pose
   updateCapsules(true);
   for (let i = 0; i < 90; i++) { skirt.step(1 / 60, skirtCaps(), null); cape.step(1 / 60, capsules, null); updateCapsules(); }
-  // blend from rest pose into the first walking frame over a few steps
-  const restQ = Object.fromEntries(Object.entries(B).map(([n, b]) => [n, b.quaternion.clone()]));
-  const restP = B.pelvis.position.clone();
-  retarget.apply(frame, rootOffset);
-  const goalQ = Object.fromEntries(Object.entries(B).map(([n, b]) => [n, b.quaternion.clone()]));
-  const goalP = B.pelvis.position.clone();
-  const restWorld = restP.clone();
-  // garments were built at the origin around the rest pelvis: move them to the start position
-  const shift = new THREE.Vector3(goalP.x - restWorld.x, 0, goalP.z - restWorld.z);
-  skirt.translate(shift); cape.translate(shift);
-  restP.add(shift);
-  for (let i = 1; i <= 40; i++) {
-    const t = i / 40;
-    for (const [n, b] of Object.entries(B)) b.quaternion.slerpQuaternions(restQ[n], goalQ[n], t);
-    B.pelvis.position.lerpVectors(restP, goalP, t);
-    char.mesh.updateMatrixWorld(true);
-    // pins are relative to bones; their first step after translate needs current positions
-    updateCapsules(i === 1);
-    skirt.step(1 / 60, skirtCaps(), null);
-    cape.step(1 / 60, capsules, null);
-  }
   skirtMesh.visible = state.skirt;
   capeMesh.visible = state.cape;
-  camera.position.add(new THREE.Vector3(goalP.x - controls.target.x, 0, goalP.z - controls.target.z));
-  controls.target.set(goalP.x, 0.95, goalP.z);
+  const h = hipsPos();
+  camera.position.add(new THREE.Vector3(h.x - controls.target.x, 0, h.z - controls.target.z));
+  controls.target.set(h.x, 0.95, h.z);
 }
 
 // ---------------------------------------------------------------- UI
 const info = document.getElementById('info');
+const partsInfo = document.getElementById('parts');
 const gui = new GUI({ title: '設定' });
 gui.add(state, 'motion', Object.keys(MOTIONS)).name('歩き方').onChange(loadMotion);
 gui.add(state, 'speed', 0.1, 2, 0.05).name('再生速度');
@@ -216,7 +192,7 @@ let fpsT = 0, fpsN = 0;
 
 function tick() {
   if (state.paused || restarting) return;
-  B.pelvis.getWorldPosition(prevPelvis);
+  hipsPos(prevPelvis);
   frame += (DT / bvh.frameTime) * state.speed;
   if (loop.once && frame >= loop.b) {
     // take finished: start over (garments are rebuilt around the first pose)
@@ -227,16 +203,15 @@ function tick() {
   if (frame >= loop.b) {
     // seamless loop: carry the travelled distance into the root offset
     const a = new THREE.Vector3(), b = new THREE.Vector3();
-    retarget.apply(loop.a, new THREE.Vector3()); a.copy(B.pelvis.position);
-    retarget.apply(loop.b, new THREE.Vector3()); b.copy(B.pelvis.position);
+    fig.setPose(bvh, loop.a, null); hipsPos(a);
+    fig.setPose(bvh, loop.b, null); hipsPos(b);
     rootOffset.x += b.x - a.x; rootOffset.z += b.z - a.z;
     frame = loop.a + (frame - loop.b);
   }
-  retarget.apply(frame, rootOffset);
-  char.mesh.updateMatrixWorld(true);
+  fig.setPose(bvh, frame, rootOffset);
   updateCapsules();
   // wind blows against the walking direction (relative to the body heading)
-  B.pelvis.getWorldPosition(fwd).sub(prevPelvis).setY(0);
+  hipsPos(fwd).sub(prevPelvis).setY(0);
   if (fwd.lengthSq() > 1e-10) fwd.normalize();
   wind.copy(fwd).multiplyScalar(-state.wind);
   wind.y = 0;
@@ -249,12 +224,12 @@ function tick() {
 const camPrev = new THREE.Vector3();
 renderer.setAnimationLoop(() => {
   acc += Math.min(clock.getDelta(), 0.1);
-  B.pelvis.getWorldPosition(camPrev);
+  hipsPos(camPrev);
   let steps = 0;
   while (acc >= DT && steps < 3) { tick(); acc -= DT; steps++; }
   if (steps === 3) acc = 0;
   const p = new THREE.Vector3();
-  B.pelvis.getWorldPosition(p);
+  hipsPos(p);
   if (state.follow) {
     const d = p.clone().sub(camPrev).setY(0);
     camera.position.add(d);
@@ -278,11 +253,16 @@ addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
+// camera presets relative to the character's facing (used by the screenshot hook)
 function setView(name) {
-  const p = B.pelvis.getWorldPosition(new THREE.Vector3());
-  const off = { front: [0, 0.35, 3.2], side: [3.2, 0.35, 0], back: [0, 0.35, -3.2], top: [0.01, 3.5, 0.01], legs: [1.2, -0.3, 1.6] }[name];
-  controls.target.set(p.x, 0.95, p.z);
-  camera.position.set(p.x + off[0], 0.95 + off[1], p.z + off[2]);
+  const p = hipsPos();
+  const { lat, fwd: f } = fig.bodyFrame();
+  const [l, u, d] = { front: [0, 0.35, 3.2], side: [3.2, 0.35, 0], back: [0, 0.35, -3.2], top: [0.01, 3.5, 0.01],
+    legs: [1.2, -0.3, 1.6], face: [0.2, 0.03, 0.7], hand: [0.45, 0.1, 0.35] }[name];
+  const target = name === 'face' ? fig.world(SOMA.head) : name === 'hand' ? fig.world(SOMA.wristL) : new THREE.Vector3(p.x, 0.95, p.z);
+  controls.target.copy(target);
+  camera.position.copy(target).addScaledVector(lat, l).addScaledVector(f, d);
+  camera.position.y += u;
   controls.update();
 }
-window.__debug = { char, setView, state, get skirt() { return skirt; }, get cape() { return cape; }, get loop() { return loop; } };
+window.__debug = { get fig() { return fig; }, setView, state, get skirt() { return skirt; }, get cape() { return cape; }, get loop() { return loop; } };

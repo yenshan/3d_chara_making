@@ -1,6 +1,7 @@
 // Small position-based cloth solver (XPBD distance constraints, sub-stepping,
 // tapered-capsule body collision, friction, pinned particles that follow bones).
 import * as THREE from 'three';
+import { SOMA } from './stickman.js';
 
 export class Cloth {
   /**
@@ -176,44 +177,20 @@ function gridTris(cols, rows, wrap) {
   return tris;
 }
 
-// Radial contour of the body (skin vertices) at a given height, around (cx, cz).
-export function bodyContour(positions, y, cx, cz, bins, band = 0.012, maxR = 0.24) {
-  const r = new Float32Array(bins);
-  for (let i = 0; i < positions.length; i += 3) {
-    if (Math.abs(positions[i + 1] - y) > band) continue;
-    const dx = positions[i] - cx, dz = positions[i + 2] - cz;
-    if (dx * dx + dz * dz > maxR * maxR) continue; // ignore hands / arms
-    const b = Math.floor(((Math.atan2(dx, dz) / (2 * Math.PI)) + 1) * bins) % bins;
-    r[b] = Math.max(r[b], Math.hypot(dx, dz));
-  }
-  // fill empty bins (arms etc. excluded) by neighbours
-  for (let k = 0; k < 3; k++) for (let b = 0; b < bins; b++) if (!r[b]) r[b] = Math.max(r[(b + 1) % bins], r[(b + bins - 1) % bins]);
-  return r;
-}
-
-export function makeSkirt(char, opt = {}) {
+// Garments are built around a posed figure (see stickman.js): the body frame gives the
+// character's sideways (lat, towards its left) and forward (fwd) directions on the ground.
+export function makeSkirt(fig, opt = {}) {
   const cols = opt.cols ?? 72, rows = opt.rows ?? 22;
-  const H = char.head;
-  const waistY = H.spine_01.y + 0.02;
-  const cx = H.pelvis.x, cz = H.pelvis.z;
-  // Body cross-sections as ellipses [half width (x), half depth (z)]. With a body mesh,
-  // pass opt.bodyPositions to measure the real contour instead.
+  const { lat, fwd } = fig.bodyFrame();
+  const hips = fig.world(SOMA.hips);
+  const waistY = fig.world(SOMA.waist).y + 0.05;
+  // body cross-sections as ellipses [half width (lat), half depth (fwd)]
   const ellipse = ([rx, rz]) => Float32Array.from({ length: cols }, (_, c) => {
     const a = (c / cols) * Math.PI * 2;
     return (rx * rz) / Math.hypot(rz * Math.sin(a), rx * Math.cos(a));
   });
-  let wc, hc;
-  if (opt.bodyPositions) {
-    wc = bodyContour(opt.bodyPositions, waistY, cx, cz, cols);
-    hc = new Float32Array(cols);
-    for (let y = H.thigh_l.y - 0.1; y < waistY; y += 0.02) {
-      const c = bodyContour(opt.bodyPositions, y, cx, cz, cols);
-      for (let b = 0; b < cols; b++) hc[b] = Math.max(hc[b], c[b]);
-    }
-  } else {
-    wc = ellipse(opt.waist ?? [0.13, 0.10]);
-    hc = ellipse(opt.hips ?? [0.175, 0.115]);
-  }
+  const wc = ellipse(opt.waist ?? [0.13, 0.10]);
+  const hc = ellipse(opt.hips ?? [0.175, 0.115]);
   const length = opt.length ?? 0.5, flare = opt.flare ?? 0.16;
   const pos = new Float32Array(cols * rows * 3);
   for (let r = 0; r < rows; r++) {
@@ -223,38 +200,41 @@ export function makeSkirt(char, opt = {}) {
       const top = wc[c] + 0.006;
       const hip = hc[c] + 0.02;
       const rad = Math.max(top + (hip - top) * Math.min(1, t * 3), top) + flare * t * t;
+      const sx = Math.sin(ang) * rad, sz = Math.cos(ang) * rad;
       const k = (r * cols + c) * 3;
-      pos[k] = cx + Math.sin(ang) * rad;
+      pos[k] = hips.x + lat.x * sx + fwd.x * sz;
       pos[k + 1] = waistY - length * t;
-      pos[k + 2] = cz + Math.cos(ang) * rad;
+      pos[k + 2] = hips.z + lat.z * sx + fwd.z * sz;
     }
   }
   const cloth = new Cloth(pos, gridTris(cols, rows, true), { cols, rows, wrap: true, bend: 4e-5, shear: 1e-6, friction: 0.15 });
-  for (let c = 0; c < cols; c++) cloth.pin(c, char.bones.pelvis);
+  for (let c = 0; c < cols; c++) cloth.pin(c, fig.bones[SOMA.hips]);
   return cloth;
 }
 
-export function makeCape(char, opt = {}) {
+export function makeCape(fig, opt = {}) {
   const cols = opt.cols ?? 26, rows = opt.rows ?? 34;
-  const H = char.head;
-  const neck = H.neck_01;
-  const sw = Math.abs(H.upperarm_l.x - H.upperarm_r.x) / 2 + 0.03; // half shoulder width
+  const { lat, fwd } = fig.bodyFrame();
+  const neck = fig.world(SOMA.neck);
+  const shL = fig.world(SOMA.shoulderL), shR = fig.world(SOMA.shoulderR);
+  const sw = shL.distanceTo(shR) / 2 + 0.03; // half shoulder width
   const length = opt.length ?? 0.95;
-  const y0 = (H.neck_01.y + H.upperarm_l.y) / 2 + 0.02;
+  const y0 = (neck.y + (shL.y + shR.y) / 2) / 2 + 0.02;
   const pos = new Float32Array(cols * rows * 3);
   for (let r = 0; r < rows; r++) {
     const t = r / (rows - 1);
     for (let c = 0; c < cols; c++) {
       const u = c / (cols - 1) * 2 - 1;           // -1..1
       const ang = u * Math.PI * 0.5;               // half ring around the back
-      const rx = sw * (1 + 0.35 * t), rz = 0.13 + 0.12 * t;
+      const sx = Math.sin(ang) * sw * (1 + 0.35 * t);
+      const sz = -Math.cos(ang) * (0.13 + 0.12 * t);
       const k = (r * cols + c) * 3;
-      pos[k] = neck.x + Math.sin(ang) * rx;
+      pos[k] = neck.x + lat.x * sx + fwd.x * sz;
       pos[k + 1] = y0 - length * t;
-      pos[k + 2] = neck.z - Math.cos(ang) * rz;
+      pos[k + 2] = neck.z + lat.z * sx + fwd.z * sz;
     }
   }
   const cloth = new Cloth(pos, gridTris(cols, rows, false), { cols, rows, wrap: false, bend: 1e-4, shear: 2e-6, friction: 0.1 });
-  for (let c = 0; c < cols; c++) cloth.pin(c, char.bones.spine_03);
+  for (let c = 0; c < cols; c++) cloth.pin(c, fig.bones[SOMA.chest]);
   return cloth;
 }

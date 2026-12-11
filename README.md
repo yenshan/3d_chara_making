@@ -32,14 +32,13 @@ uv run --project third_party/motionbricks-mlx --package motionbricks-mlx python 
 ## 構成
 | ファイル | 役割 |
 |---|---|
-| `web/js/bvh.js` | BVH読み込み・ループ区間の自動検出（無限に歩かせる） |
-| `web/js/stickman.js` | 棒人間（骨ごとに独立したパーツ：棒＋関節球、頭は球）。**現在の表示モデル** |
-| `web/js/character.js` | BVH→骨格へのリターゲット（棒人間・MakeHuman共通） |
+| `web/js/bvh.js` | BVH読み込み（関節ごとのローカル回転と、ワールド位置）・ループ区間の自動検出 |
+| `web/js/stickman.js` | MotionBricks（SOMA）の77関節すべてを持つ棒人間。BVHの骨格から組み立て、関節ごとに独立したパーツ（棒＋関節球、頭は球＋目・鼻・あご）。BVHの関節回転をそのまま再生する |
 | `web/js/cloth.js` | 布ソルバー（XPBD・サブステップ・テーパー付きカプセル衝突・摩擦）とスカート／マント生成 |
 | `web/js/main.js` | シーン・UI・ループ |
 | `electron/main.cjs` | Electron本体。`app://` プロトコルで `web/` を配信（サンドボックス有効、外部リンクは既定ブラウザで開く） |
 | `scripts/mb_generate.py` | MotionBricksで移動モーションを生成し、SOMA骨格のBVHに書き出す |
-| `scripts/test_sim.mjs` | ブラウザ無しでリターゲット精度と布の安定性を検証 (`node scripts/test_sim.mjs`) |
+| `scripts/test_sim.mjs` | ブラウザ無しで77関節の再生精度・接地・布の安定性を検証 (`node scripts/test_sim.mjs`) |
 
 ## ライセンス
 - 棒人間: 自作

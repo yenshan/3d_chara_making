@@ -1,4 +1,5 @@
-// Minimal BVH parser that bakes world-space joint positions per frame.
+// Minimal BVH parser. Per frame it keeps each joint's local transform (for direct playback)
+// and bakes world-space joint positions (for analysis such as loop detection).
 // A position channel on any joint replaces that joint's offset.
 import * as THREE from 'three';
 
@@ -42,6 +43,9 @@ export function parseBVH(text, scale = 0.01) {
 
   const J = joints.length;
   const world = new Float32Array(frameCount * J * 3);
+  const localPos = new Float32Array(frameCount * J * 3);  // meters
+  const localQuat = new Float32Array(frameCount * J * 4); // x y z w
+  const q = new THREE.Quaternion();
   const mats = joints.map(() => new THREE.Matrix4());
   const local = new THREE.Matrix4();
   const rot = new THREE.Matrix4();
@@ -62,6 +66,10 @@ export function parseBVH(text, scale = 0.01) {
         }
       }
       local.makeTranslation(pos.x, pos.y, pos.z).multiply(rot);
+      q.setFromRotationMatrix(rot);
+      const k = f * J + j.index;
+      localQuat.set([q.x, q.y, q.z, q.w], k * 4);
+      localPos.set([pos.x * scale, pos.y * scale, pos.z * scale], k * 3);
       if (j.parent) mats[j.index].multiplyMatrices(mats[j.parent.index], local);
       else mats[j.index].copy(local);
       v.setFromMatrixPosition(mats[j.index]).multiplyScalar(scale);
@@ -70,7 +78,7 @@ export function parseBVH(text, scale = 0.01) {
   }
 
   const index = Object.fromEntries(joints.map((j) => [j.name, j.index]));
-  return { joints, index, frameCount, frameTime, world, scale };
+  return { joints, index, frameCount, frameTime, world, localPos, localQuat, scale };
 }
 
 // Position of a joint at fractional frame `t` (linear interpolation).
