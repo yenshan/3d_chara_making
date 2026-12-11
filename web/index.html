@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-CCG8uL4+eqdnWv58X0gtyivUPcLdZu8ZGPw2D0nV94Q='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>歩行＋布シミュ 試作 (three.js)</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #bfc8d2; font-family: system-ui, sans-serif; }
+  #hud { position: fixed; left: 12px; top: 10px; color: #222; font-size: 12px; line-height: 1.5; pointer-events: none; }
+  #hud b { font-size: 14px; }
+  #credits { position: fixed; left: 12px; bottom: 8px; color: #333; font-size: 11px; line-height: 1.4; }
+  #credits a { color: #224; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "./vendor/three/build/three.module.js",
+  "three/addons/": "./vendor/three/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="hud">
+  <b>歩行（モーキャプ）＋ 布シミュレーション 試作</b><br>
+  ドラッグ: 回転 / ホイール: ズーム / 右ドラッグ: 移動<br>
+  <span id="info"></span><br>
+  <span id="perf"></span>
+</div>
+<div id="credits">
+  モーション: <a href="https://github.com/BandaiNamcoResearchInc/Bandai-Namco-Research-Motiondataset">Bandai-Namco-Research-Motiondataset</a>
+  © Bandai Namco Research Inc. (<a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>)
+</div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

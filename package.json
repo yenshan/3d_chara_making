@@ -1,0 +1,20 @@
+{
+  "name": "3d_chara_making",
+  "version": "1.0.0",
+  "description": "Walk (mocap) + cloth simulation prototype",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "test": "node scripts/test_sim.mjs",
+    "start": "electron ."
+  },
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0"
+  }
+}

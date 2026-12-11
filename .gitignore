@@ -1,0 +1,15 @@
+node_modules/
+.DS_Store
+output/
+
+# downloaded third-party add-on (MPFB, GPL) and raw downloads — not needed by the prototype
+assets/
+
+# unused MakeHuman experiment (needs assets/ above)
+web/data/human.json
+scripts/build_human.py
+scripts/mpfb_loader.py
+scripts/test_human.py
+
+# local reference image
+test-image.png
