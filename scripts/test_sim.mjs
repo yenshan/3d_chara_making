@@ -13,7 +13,7 @@ const B = char.bones;
 const wp = (n) => B[n].getWorldPosition(new THREE.Vector3());
 const f3 = (v) => `(${v.x.toFixed(3)}, ${v.y.toFixed(3)}, ${v.z.toFixed(3)})`;
 
-for (const file of ['mb_walk_straight.bvh', 'mb_jog_straight.bvh', 'dataset-1_walk_normal_001.bvh', 'dataset-1_walk_feminine_001.bvh', 'dataset-1_walk_active_001.bvh']) {
+for (const file of ['mb_walk_straight.bvh', 'mb_jog_straight.bvh', 'mb_walk_path.bvh']) {
   const bvh = parseBVH(fs.readFileSync(path.join(WEB, 'data', file), 'utf8'));
   const loop = findLoop(bvh);
   const rt = new Retargeter(char, bvh);
@@ -47,7 +47,7 @@ for (const file of ['mb_walk_straight.bvh', 'mb_jog_straight.bvh', 'dataset-1_wa
 }
 
 // ---- cloth
-const bvh = parseBVH(fs.readFileSync(path.join(WEB, 'data', 'dataset-1_walk_normal_001.bvh'), 'utf8'));
+const bvh = parseBVH(fs.readFileSync(path.join(WEB, 'data', 'mb_walk_straight.bvh'), 'utf8'));
 const loop = findLoop(bvh);
 const rt = new Retargeter(char, bvh);
 for (const b of Object.values(B)) b.quaternion.identity();

@@ -1,5 +1,5 @@
 // Minimal BVH parser that bakes world-space joint positions per frame.
-// Handles joints that carry their own position channels (as in the Bandai Namco dataset).
+// A position channel on any joint replaces that joint's offset.
 import * as THREE from 'three';
 
 export function parseBVH(text, scale = 0.01) {

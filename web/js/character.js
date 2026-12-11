@@ -83,7 +83,6 @@ const SRC_JOINTS = ['Hips', 'Spine', 'Chest', 'Neck', 'Head', 'Shoulder_L', 'Upp
 
 // Source skeletons: canonical joint name -> name in the BVH
 const SOURCE_MAPS = {
-  bandai: Object.fromEntries(SRC_JOINTS.map((n) => [n, n])),
   // NVIDIA SOMA (MotionBricks)
   soma: {
     Hips: 'Hips', Spine: 'Spine1', Chest: 'Chest', Neck: 'Neck1', Head: 'Head',
@@ -94,7 +93,8 @@ const SOURCE_MAPS = {
   },
 };
 export function detectSource(bvh) {
-  return 'Spine1' in bvh.index && 'LeftShin' in bvh.index ? 'soma' : 'bandai';
+  if ('Spine1' in bvh.index && 'LeftShin' in bvh.index) return 'soma';
+  throw new Error('Unsupported BVH skeleton: only the SOMA skeleton (MotionBricks) is supported');
 }
 
 export class Retargeter {

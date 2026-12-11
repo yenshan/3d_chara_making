@@ -1,4 +1,4 @@
-# 歩行（モーキャプ）＋布シミュ 試作（three.js）
+# 歩行（MotionBricks）＋布シミュ 試作（three.js）
 
 ## 起動
 ```
@@ -44,4 +44,3 @@ uv run --project third_party/motionbricks-mlx --package motionbricks-mlx python 
 ## ライセンス
 - 棒人間: 自作
 - 生成モーション（`mb_*.bvh`）: NVIDIA MotionBricks で生成（モデル: NVIDIA Open Model Agreement、MLX版コード: Apache-2.0）
-- モーキャプ歩行（`dataset-1_*.bvh`）: Bandai-Namco-Research-Motiondataset, **CC BY-NC 4.0（非商用のみ）**

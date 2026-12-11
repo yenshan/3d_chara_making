@@ -11,9 +11,6 @@ const MOTIONS = {
   'MotionBricks: 直進歩行': { file: 'data/mb_walk_straight.bvh', mode: 'loop' },
   'MotionBricks: 曲がる道': { file: 'data/mb_walk_path.bvh', mode: 'once' },
   'MotionBricks: 歩く→走る→歩く': { file: 'data/mb_jog_straight.bvh', mode: 'once' },
-  'モーキャプ: ふつう (normal)': { file: 'data/dataset-1_walk_normal_001.bvh', mode: 'loop' },
-  'モーキャプ: 女性的 (feminine)': { file: 'data/dataset-1_walk_feminine_001.bvh', mode: 'loop' },
-  'モーキャプ: 元気 (active)': { file: 'data/dataset-1_walk_active_001.bvh', mode: 'loop' },
 };
 
 // ---------------------------------------------------------------- scene
