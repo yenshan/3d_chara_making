@@ -81,12 +81,30 @@ const SRC_JOINTS = ['Hips', 'Spine', 'Chest', 'Neck', 'Head', 'Shoulder_L', 'Upp
   'Shoulder_R', 'UpperArm_R', 'LowerArm_R', 'Hand_R', 'UpperLeg_L', 'LowerLeg_L', 'Foot_L', 'Toes_L',
   'UpperLeg_R', 'LowerLeg_R', 'Foot_R', 'Toes_R'];
 
+// Source skeletons: canonical joint name -> name in the BVH
+const SOURCE_MAPS = {
+  bandai: Object.fromEntries(SRC_JOINTS.map((n) => [n, n])),
+  // NVIDIA SOMA (MotionBricks)
+  soma: {
+    Hips: 'Hips', Spine: 'Spine1', Chest: 'Chest', Neck: 'Neck1', Head: 'Head',
+    Shoulder_L: 'LeftShoulder', UpperArm_L: 'LeftArm', LowerArm_L: 'LeftForeArm', Hand_L: 'LeftHand',
+    Shoulder_R: 'RightShoulder', UpperArm_R: 'RightArm', LowerArm_R: 'RightForeArm', Hand_R: 'RightHand',
+    UpperLeg_L: 'LeftLeg', LowerLeg_L: 'LeftShin', Foot_L: 'LeftFoot', Toes_L: 'LeftToeBase',
+    UpperLeg_R: 'RightLeg', LowerLeg_R: 'RightShin', Foot_R: 'RightFoot', Toes_R: 'RightToeBase',
+  },
+};
+export function detectSource(bvh) {
+  return 'Spine1' in bvh.index && 'LeftShin' in bvh.index ? 'soma' : 'bandai';
+}
+
 export class Retargeter {
   constructor(character, bvh) {
     this.c = character;
     this.bvh = bvh;
+    this.source = detectSource(bvh);
+    this.map = SOURCE_MAPS[this.source];
     const H = character.head;
-    const src = (n, f = 0) => jointAt(bvh, n, f, new THREE.Vector3());
+    const src = (n, f = 0) => jointAt(bvh, this.map[n], f, new THREE.Vector3());
     // leg length ratio -> scale for root motion
     const tLeg = H.thigh_l.distanceTo(H.calf_l) + H.calf_l.distanceTo(H.foot_l);
     const sLeg = src('UpperLeg_L').distanceTo(src('LowerLeg_L')) + src('LowerLeg_L').distanceTo(src('Foot_L'));
@@ -124,7 +142,7 @@ export class Retargeter {
   // frame: fractional frame index; offset: accumulated root translation (xz) for looping
   apply(frame, offset) {
     const { P, Q, c } = this;
-    for (const n of SRC_JOINTS) jointAt(this.bvh, n, frame, P[n]);
+    for (const n of SRC_JOINTS) jointAt(this.bvh, this.map[n], frame, P[n]);
     const v = this._v, v2 = this._v2;
 
     basisQuat(v.subVectors(P.Spine, P.Hips), v2.subVectors(P.UpperLeg_L, P.UpperLeg_R), Q.pelvis).multiply(this.restPelvis);

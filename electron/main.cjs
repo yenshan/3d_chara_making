@@ -70,7 +70,8 @@ function createWindow() {
       }, Number(process.env.CHARA_SCREENSHOT_DELAY || 6000));
     });
   }
-  win.loadURL('app://local/index.html');
+  const q = process.env.CHARA_MOTION ? `?motion=${encodeURIComponent(process.env.CHARA_MOTION)}` : '';
+  win.loadURL(`app://local/index.html${q}`);
 }
 
 app.whenReady().then(() => {

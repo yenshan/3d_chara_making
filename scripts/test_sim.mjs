@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as THREE from 'three';
 import { parseBVH, findLoop, jointAt } from '../web/js/bvh.js';
-import { Retargeter } from '../web/js/character.js';
+import { Retargeter, detectSource } from '../web/js/character.js';
 import { buildStickFigure } from '../web/js/stickman.js';
 import { makeSkirt, makeCape } from '../web/js/cloth.js';
 
@@ -13,11 +13,11 @@ const B = char.bones;
 const wp = (n) => B[n].getWorldPosition(new THREE.Vector3());
 const f3 = (v) => `(${v.x.toFixed(3)}, ${v.y.toFixed(3)}, ${v.z.toFixed(3)})`;
 
-for (const file of ['dataset-1_walk_normal_001.bvh', 'dataset-1_walk_feminine_001.bvh', 'dataset-1_walk_active_001.bvh']) {
+for (const file of ['mb_walk_straight.bvh', 'mb_jog_straight.bvh', 'dataset-1_walk_normal_001.bvh', 'dataset-1_walk_feminine_001.bvh', 'dataset-1_walk_active_001.bvh']) {
   const bvh = parseBVH(fs.readFileSync(path.join(WEB, 'data', file), 'utf8'));
   const loop = findLoop(bvh);
   const rt = new Retargeter(char, bvh);
-  console.log(`\n== ${file}: ${bvh.frameCount} frames, loop ${loop.a}-${loop.b} err=${loop.err.toFixed(4)} scale=${rt.scale.toFixed(3)} yOff=${rt.yOffset.toFixed(3)}`);
+  console.log(`\n== ${file} [${detectSource(bvh)}]: ${bvh.frameCount} frames, loop ${loop.a}-${loop.b} err=${loop.err.toFixed(4)} scale=${rt.scale.toFixed(3)} yOff=${rt.yOffset.toFixed(3)}`);
   const hipA = jointAt(bvh, 'Hips', loop.a, new THREE.Vector3()), hipB = jointAt(bvh, 'Hips', loop.b, new THREE.Vector3());
   console.log('  src hips a', f3(hipA), 'b', f3(hipB));
   // direction error between source limb and retargeted limb
@@ -29,7 +29,7 @@ for (const file of ['dataset-1_walk_normal_001.bvh', 'dataset-1_walk_feminine_00
     char.mesh.updateMatrixWorld(true);
     for (const [t0, t1, s0, s1] of pairs) {
       const td = wp(t1).sub(wp(t0)).normalize();
-      const sd = jointAt(bvh, s1, f, new THREE.Vector3()).sub(jointAt(bvh, s0, f, new THREE.Vector3())).normalize();
+      const sd = jointAt(bvh, rt.map[s1], f, new THREE.Vector3()).sub(jointAt(bvh, rt.map[s0], f, new THREE.Vector3())).normalize();
       maxErr = Math.max(maxErr, THREE.MathUtils.radToDeg(td.angleTo(sd)));
     }
     const fy = Math.min(wp('foot_l').y, wp('foot_r').y);

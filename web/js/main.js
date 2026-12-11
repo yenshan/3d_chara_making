@@ -6,10 +6,14 @@ import { Retargeter } from './character.js';
 import { buildStickFigure } from './stickman.js';
 import { makeSkirt, makeCape } from './cloth.js';
 
+// mode 'loop': find a seamless loop inside the take; 'once': play the whole take, then restart
 const MOTIONS = {
-  'ふつう (normal)': 'data/dataset-1_walk_normal_001.bvh',
-  '女性的 (feminine)': 'data/dataset-1_walk_feminine_001.bvh',
-  '元気 (active)': 'data/dataset-1_walk_active_001.bvh',
+  'MotionBricks: 直進歩行': { file: 'data/mb_walk_straight.bvh', mode: 'loop' },
+  'MotionBricks: 曲がる道': { file: 'data/mb_walk_path.bvh', mode: 'once' },
+  'MotionBricks: 歩く→走る→歩く': { file: 'data/mb_jog_straight.bvh', mode: 'once' },
+  'モーキャプ: ふつう (normal)': { file: 'data/dataset-1_walk_normal_001.bvh', mode: 'loop' },
+  'モーキャプ: 女性的 (feminine)': { file: 'data/dataset-1_walk_feminine_001.bvh', mode: 'loop' },
+  'モーキャプ: 元気 (active)': { file: 'data/dataset-1_walk_active_001.bvh', mode: 'loop' },
 };
 
 // ---------------------------------------------------------------- scene
@@ -48,7 +52,8 @@ scene.add(grid);
 
 // ---------------------------------------------------------------- state
 const state = {
-  motion: Object.keys(MOTIONS)[0],
+  // ?motion=<substring of a motion name> selects the start-up motion
+  motion: Object.keys(MOTIONS).find((k) => k.includes(new URLSearchParams(location.search).get('motion') ?? '\u0000')) ?? Object.keys(MOTIONS)[0],
   speed: 1.0,
   paused: false,
   follow: true,
@@ -63,6 +68,7 @@ const char = buildStickFigure();
 scene.add(char.mesh);
 
 let bvh, loop, retarget, frame, rootOffset, skirt, cape, skirtMesh, capeMesh;
+let restarting = false;
 const clothMats = {
   skirt: new THREE.MeshStandardMaterial({ color: 0x8a6a45, roughness: 0.9, side: THREE.DoubleSide }),
   cape: new THREE.MeshStandardMaterial({ color: 0x5e6b33, roughness: 0.85, side: THREE.DoubleSide }),
@@ -130,9 +136,10 @@ function resetPose() {
 }
 
 async function loadMotion(name) {
-  const text = await loader.loadAsync(MOTIONS[name]);
+  const m = MOTIONS[name];
+  const text = await loader.loadAsync(m.file);
   bvh = parseBVH(text);
-  loop = findLoop(bvh);
+  loop = m.mode === 'once' ? { a: 0, b: bvh.frameCount - 1, once: true } : findLoop(bvh);
   retarget = new Retargeter(char, bvh);
   frame = loop.a;
   rootOffset = new THREE.Vector3();
@@ -141,7 +148,9 @@ async function loadMotion(name) {
   retarget.apply(frame, rootOffset);
   startHip.copy(B.pelvis.position);
   rootOffset.set(-startHip.x, 0, -startHip.z);
-  info.textContent = `loop: frames ${loop.a}–${loop.b} (${((loop.b - loop.a) * bvh.frameTime).toFixed(2)} s)`;
+  const secs = ((loop.b - loop.a) * bvh.frameTime).toFixed(2);
+  info.textContent = loop.once ? `通し再生: ${secs} s（終わると最初から）` : `ループ: frames ${loop.a}–${loop.b} (${secs} s)`;
+  restarting = false;
   buildGarments();
 }
 
@@ -209,9 +218,15 @@ const fwd = new THREE.Vector3();
 let fpsT = 0, fpsN = 0;
 
 function tick() {
-  if (state.paused) return;
+  if (state.paused || restarting) return;
   B.pelvis.getWorldPosition(prevPelvis);
   frame += (DT / bvh.frameTime) * state.speed;
+  if (loop.once && frame >= loop.b) {
+    // take finished: start over (garments are rebuilt around the first pose)
+    restarting = true;
+    loadMotion(state.motion);
+    return;
+  }
   if (frame >= loop.b) {
     // seamless loop: carry the travelled distance into the root offset
     const a = new THREE.Vector3(), b = new THREE.Vector3();

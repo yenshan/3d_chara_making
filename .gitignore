@@ -13,3 +13,6 @@ scripts/test_human.py
 
 # local reference image
 test-image.png
+
+# external repos / weights (MotionBricks MLX port)
+third_party/
