@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { bootPoint, sole } from './walk.js';
 import { costumeMaps, fabrics } from './materials.js';
 import { faceTexture, facialDepth, fitHead, refineFace } from './face.js';
 
@@ -65,7 +66,7 @@ export function buildAdventurer(fig) {
             uv.push(u, (tile + 0.03 + 0.94*t)/fabrics.length);
           }
           // Local X runs along the bone, mirrored on the right limbs.
-          if (shoe) v.set(sign * (0.92*b - 0.392*y), sign * (-0.392*b - 0.92*y), a);
+          if (shoe) bootPoint(v,sign,a,y,b);
           else v.set(sign*y, sign*b, a);
         }
         if (bone === 'Head') v.multiply(headScale);
@@ -267,8 +268,8 @@ export function buildAdventurer(fig) {
       oval(shin,gold,r*sign,y+10,2,5,14,17,8);
     }
     shoe = true;
-    loft(side+'Foot', leather, [[-81,56,131,67],[-60,59,133,67],[-43,56,122,59],[-19,51,85,27],[19,46,58],[46,41,45]]);
-    loft(side+'Foot', dark, [[-98,55,130,67],[-91,60,136,67],[-75,60,136,67]],16);
+    loft(side+'Foot', leather, [[-49,56,131,67],[-30,59,133,67],[-12,56,122,59],[9,51,85,27],[42,46,58],[66,41,45]]);
+    loft(side+'Foot', dark, sole,16);
     shoe = false;
   }
 

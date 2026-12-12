@@ -1,6 +1,7 @@
 // Headless checks (no browser): 77-joint playback matches the BVH, feet touch the ground,
 // and the cloth stays stable while walking.  Run: npm test
 import { approach, startClimb, clearBox } from '../web/js/box.js';
+import { soleHeight } from '../web/js/walk.js';
 import { LiveMotion } from '../web/js/live.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -250,6 +251,23 @@ if (!fs.existsSync(ENGINE)) {
   live.steer([1,0], 'walk', 1.3);
   for (let i = 0; i < 90; i++) await tickLive();
   check(fig.world('Hips').x - start.x > 0.6, 'walk resumes from idle');
+  // Measure the rendered soles as each swinging ankle passes the hips.
+  const midSwing = [[],[]], previous = [0,0];
+  const walkStart = fig.world('Hips').x;
+  for (let i=0; i<360; i++) {
+    await tickLive();
+    for (const [side,name] of ['LeftFoot','RightFoot'].entries()) {
+      const offset = fig.world(name).x - fig.world('Hips').x;
+      if (previous[side]<0 && offset>=0) midSwing[side].push(soleHeight(fig.bones[name],side));
+      previous[side] = offset;
+    }
+  }
+  const pace = (fig.world('Hips').x-walkStart)/6;
+  const cadence = midSwing.flat().length*10;
+  console.log('  mid-swing sole heights (mm)',midSwing.map(list => list.map(h=>Math.round(h*1000)).join(', ')));
+  check(midSwing.every(list => list.length >= 5 && Math.min(...list)>0.014), 'both boots clear the floor in mid-swing');
+  check(cadence >= 100 && cadence <= 135 && pace>1.1 && pace<1.45,
+    `relaxed walk: ${cadence} steps/min at ${pace.toFixed(2)} m/s`);
   delete globalThis.window;
   check(crossings === 1 && Number.isFinite(clearance) && tags.size === 5 && peak > 1.45 && clearance >= 0.89 && landed, `climb and resume walking (peak ${peak.toFixed(2)}, lowest foot over box ${clearance.toFixed(2)})`);
   proc.kill();

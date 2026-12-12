@@ -5,6 +5,7 @@ import { parseBVH, findLoop } from './bvh.js';
 import { buildStickFigure, SOMA } from './stickman.js';
 import { buildAdventurer, capeTrim } from './adventurer.js';
 import { makeSkirt, makeCape } from './cloth.js';
+import { WalkMotion } from './walk.js';
 import { LiveMotion, liveAvailable } from './live.js';
 import { makeBox, approach, startClimb, clearBox } from './box.js';
 import { Punch } from './punch.js';
@@ -157,7 +158,9 @@ function updateDisplay() {
   partsInfo.textContent = `関節 ${fig.list.length} / ${detail}`;
 }
 
+const recordedWalk = new WalkMotion();
 async function loadMotion(name) {
+  recordedWalk.reset();
   const m = MOTIONS[name];
   restarting = true;
   const text = await loader.loadAsync(m.file ?? m.skeleton);
@@ -379,7 +382,9 @@ function tick() {
     stepCloth();
     return;
   }
-  frame += (DT / bvh.frameTime) * state.speed;
+  // Recorded walks have a fixed stride length and a brisk 150 steps/min.
+  const walking = MOTIONS[state.motion].file.startsWith('data/mb_walk_');
+  frame += (DT / bvh.frameTime) * state.speed * (walking ? 0.84 : 1);
   if (loop.once && frame >= loop.b) {
     // take finished: start over (garments are rebuilt around the first pose)
     restarting = true;
@@ -395,6 +400,7 @@ function tick() {
     frame = loop.a + (frame - loop.b);
   }
   fig.setPose(bvh, frame, rootOffset);
+  if (walking) recordedWalk.apply(fig, DT * state.speed);
   punch.apply(DT * state.speed);
   stepCloth();
 }

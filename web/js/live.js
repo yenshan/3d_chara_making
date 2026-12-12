@@ -2,6 +2,8 @@
 // reached through the Electron preload bridge (window.engine). Frames arrive at 30 Hz in batches and
 // are played with interpolation; a few frames are kept ahead so playback never waits for generation.
 
+import { WalkMotion, walkRate } from './walk.js';
+
 const LOW_WATER = 6;   // request more when fewer frames than this are queued
 const BATCH = 4;       // frames per request (4 = 133 ms of motion)
 
@@ -10,6 +12,7 @@ export const liveAvailable = () => typeof window.engine?.start === 'function';
 export class LiveMotion {
   constructor(fig) {
     this.fig = fig;
+    this.walk = new WalkMotion();
     this.fps = 30;
     this.queue = [];       // Float32Array per frame, in fig.list order: root xyz, then xyzw per joint
     this.phase = 0;        // position between queue[0] and queue[1], in frames
@@ -48,6 +51,7 @@ export class LiveMotion {
   }
 
   reset() {
+    this.walk.reset();
     this.control = { dir: [0, 1], gait: 'stop', speed: 0 };
     this.stopTime = 2; // the engine starts in a planted stance
     this.breathTime = this.breathWeight = 0;
@@ -80,6 +84,7 @@ export class LiveMotion {
         out[t] = d[s]; out[t + 1] = d[s + 1]; out[t + 2] = d[s + 2]; out[t + 3] = d[s + 3];
       }
       out.tag = m.tags?.[f] ?? 0; // what this frame was generated toward (0: steering)
+      out.walkRate = out.tag ? 0 : this.requestedWalkRate;
       this.queue.push(out);
     }
   }
@@ -87,6 +92,8 @@ export class LiveMotion {
   request() {
     if (this.pending || this.queue.length >= LOW_WATER) return;
     this.pending = true;
+    const c = this.control;
+    this.requestedWalkRate = c.gait === 'walk' ? walkRate(c.speed) : 0;
     window.engine.send({ cmd: 'step', n: BATCH });
   }
 
@@ -104,7 +111,8 @@ export class LiveMotion {
     const turned = s && (c.dir[0] * s.dir[0] + c.dir[1] * s.dir[1]) < Math.cos((3 * Math.PI) / 180);
     if (!force && s && !turned && s.gait === c.gait && Math.abs(s.speed - c.speed) < 0.05) return;
     if (s) this.stopTime = 0; // includes turns in place
-    window.engine.send({ cmd: 'control', dir: c.dir, gait: c.gait, speed: c.speed });
+    const speed = c.gait === 'walk' ? c.speed / walkRate(c.speed) : c.speed;
+    window.engine.send({ cmd: 'control', dir: c.dir, gait: c.gait, speed });
     this.sent = { dir: [...c.dir], gait: c.gait, speed: c.speed };
   }
 
@@ -146,7 +154,7 @@ export class LiveMotion {
     // Wait for the tagged frames to actually play, including the lookahead queue.
     if (tag) this.actionStarted = true;
     else if (this.actionStarted) this.actionName = null;
-    const rate = tag > 0 && tag <= this.rates.length ? this.rates[tag - 1] : 1;
+    const rate = tag > 0 && tag <= this.rates.length ? this.rates[tag - 1] : (this.queue[0].walkRate || 1);
     // Finish the stopping step (including queued frames), then ease playback
     // to rest. Holding the queue also keeps the engine near the displayed pose.
     const stopping = this.control.gait === 'stop' && !this.actionName && !tag;
@@ -159,6 +167,8 @@ export class LiveMotion {
     while (this.phase >= 1 && this.queue.length > 2) { this.queue.shift(); this.phase -= 1; }
     if (this.phase > 1) { this.phase = 1; this.starved++; } // waiting for the engine: hold the last frame
     this.pose();
+    if (this.queue[0].walkRate) this.walk.apply(this.fig, dt);
+    else if (this.walk.started) this.walk.reset();
     this.request();
     return true;
   }
