@@ -1,5 +1,5 @@
 // Electron entry: serves ../web through a private app:// scheme (file:// can't fetch the BVH files).
-const { app, BrowserWindow, protocol, net, ipcMain } = require('electron');
+const { app, BrowserWindow, protocol, net, ipcMain, screen } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
@@ -67,15 +67,53 @@ ipcMain.on('engine:send', (e, line) => {
 });
 app.on('will-quit', () => { if (engine) engine.proc.kill(); });
 
+// ---------------------------------------------------------------- window size and position
+// Remembered in the app's userData folder; not used for screenshots, which keep the default size.
+const STATE_FILE = () => path.join(app.getPath('userData'), 'window-state.json');
+
+function loadWindowState() {
+  if (SHOT) return null;
+  try {
+    const s = JSON.parse(fs.readFileSync(STATE_FILE(), 'utf8'));
+    const b = s.bounds;
+    if (![b?.x, b?.y, b?.width, b?.height].every(Number.isFinite) || b.width < 200 || b.height < 150) return null;
+    // only reuse a position that is still (mostly) on a connected display
+    const area = screen.getDisplayMatching(b).workArea;
+    const w = Math.min(b.x + b.width, area.x + area.width) - Math.max(b.x, area.x);
+    const h = Math.min(b.y + b.height, area.y + area.height) - Math.max(b.y, area.y);
+    if (w < 100 || h < 50) return { bounds: { width: b.width, height: b.height }, maximized: s.maximized };
+    return s;
+  } catch { return null; }
+}
+
+function trackWindowState(win) {
+  if (SHOT) return;
+  let timer = null;
+  const save = () => {
+    clearTimeout(timer);
+    if (win.isDestroyed() || win.isMinimized() || win.isFullScreen()) return;
+    const state = { bounds: win.isMaximized() ? win.getNormalBounds() : win.getBounds(), maximized: win.isMaximized() };
+    try { fs.mkdirSync(path.dirname(STATE_FILE()), { recursive: true }); fs.writeFileSync(STATE_FILE(), JSON.stringify(state)); }
+    catch (err) { console.warn('window state not saved:', err.message); }
+  };
+  const later = () => { clearTimeout(timer); timer = setTimeout(save, 500); };
+  for (const ev of ['resize', 'move', 'maximize', 'unmaximize']) win.on(ev, later);
+  win.on('close', save);
+}
+
 function createWindow() {
+  const saved = loadWindowState();
   const win = new BrowserWindow({
     width: 1280,
     height: 820,
+    ...saved?.bounds,
     backgroundColor: '#bfc8d2',
     title: '歩行＋布シミュ 試作',
     autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(__dirname, 'preload.cjs') },
   });
+  if (saved?.maximized) win.maximize();
+  trackWindowState(win);
   // keep navigation inside the app; open external links (credits) in the browser
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) require('electron').shell.openExternal(url);
