@@ -229,7 +229,7 @@ const keys = new Set();
 let heading = null; // arrow-key facing [x, z]; null while WASD / click steering is in charge
 const TURNS = { ArrowLeft: 1, ArrowDown: 2, ArrowRight: 3 }; // quarter turns to the left
 addEventListener('keydown', (e) => {
-  if (e.target.closest?.('.lil-gui')) return;
+  if (e.target.closest?.('.lil-gui, dialog')) return;
   keys.add(e.code);
   if (!live || !e.code.startsWith('Arrow')) return;
   e.preventDefault();

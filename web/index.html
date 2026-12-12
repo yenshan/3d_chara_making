@@ -11,6 +11,26 @@
   #hud b { font-size: 14px; }
   #credits { position: fixed; left: 12px; bottom: 8px; color: #333; font-size: 11px; line-height: 1.4; }
   #credits a { color: #224; }
+  #help-btn { position: fixed; right: 16px; bottom: 14px; width: 36px; height: 36px; border-radius: 50%; border: none;
+    background: #1f1f1f; color: #fff; font: bold 18px system-ui, sans-serif; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,.25); }
+  #help-btn:hover { background: #3a3a3a; }
+  #help { width: min(760px, 92vw); max-height: 86vh; padding: 0; border: none; border-radius: 10px; box-shadow: 0 10px 40px rgba(0,0,0,.35);
+    font-size: 13.5px; line-height: 1.7; color: #222; }
+  #help::backdrop { background: rgba(20, 24, 30, .45); }
+  #help header { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 20px; background: #fff; border-bottom: 1px solid #e3e3e3; }
+  #help header h2 { margin: 0; font-size: 16px; }
+  #help header button { border: none; background: none; font-size: 22px; line-height: 1; cursor: pointer; color: #555; }
+  #help .body { padding: 4px 22px 18px; }
+  #help h3 { font-size: 14.5px; margin: 18px 0 4px; padding-left: 8px; border-left: 3px solid #4a7bd0; }
+  #help ul { margin: 4px 0; padding-left: 20px; }
+  #help table { border-collapse: collapse; margin: 6px 0; width: 100%; }
+  #help th, #help td { border: 1px solid #ddd; padding: 4px 8px; text-align: left; vertical-align: top; }
+  #help th { background: #f4f6f9; font-weight: 600; }
+  #help tr > :first-child { white-space: nowrap; }
+  #help code { background: #f1f1f1; padding: 0 4px; border-radius: 3px; font-size: 12.5px; }
+  #help .note { color: #666; font-size: 12.5px; }
+  #help a { color: #2a56a8; }
 </style>
 <script type="importmap">
 { "imports": {
@@ -30,6 +50,63 @@
 <div id="credits">
   生成モーション: <a href="https://huggingface.co/nvidia/MotionBricks">NVIDIA MotionBricks</a> (MLX版 <a href="https://github.com/natchster/motionbricks-mlx">motionbricks-mlx</a>)
 </div>
+<button id="help-btn" title="SOMA と MotionBricks について" aria-label="ヘルプ">？</button>
+<dialog id="help" aria-labelledby="help-title">
+  <header><h2 id="help-title">SOMA と MotionBricks について（調査メモ）</h2><button id="help-close" aria-label="閉じる">×</button></header>
+  <div class="body">
+    <h3>SOMA とは</h3>
+    <ul>
+      <li>データ形式ではなく、NVIDIA が作った<b>人体モデル</b>（体の形と骨格の定義）。2026年3月に論文 “SOMA: Unifying Parametric Human Body Models” として公開。</li>
+      <li>目的は人体モデルどうしの<b>互換</b>。SMPL / SMPL-X / MHR / Anny などメッシュ・骨格・単位がばらばらなモデルの共通の受け皿になり、別のモデル用の動きデータを個別の変換なしで使えるようにする。</li>
+      <li>骨格は <b>77関節で固定</b>（体＋指まで）。ライセンスは <b>Apache 2.0</b>。用途は CV・アニメーション・ロボティクス・人体シミュレーションと汎用を想定。</li>
+      <li>動きのデータは <b>BVH</b>（77関節、単位 cm）や NPZ で保存される。BVH は一般的な形式なので Blender などでも読める。このアプリの <code>web/data/mb_*.bvh</code> もこの77関節の BVH。</li>
+    </ul>
+
+    <h3>77関節と30関節</h3>
+    <table>
+      <tr><th></th><th>somaskel77（完全版）</th><th>somaskel30（縮小版）</th></tr>
+      <tr><td>用途</td><td>表示・書き出し</td><td>AI モデルの内部（生成）</td></tr>
+      <tr><td>内容</td><td>体幹・首・頭・顎・目・腕・指の全関節・脚・つま先、先端（HeadEnd / ToeEnd など）</td><td>指と手の細部を省いたもの。手は親指と中指の先端だけ</td></tr>
+    </table>
+    <ul>
+      <li>MotionBricks（と同じ NVIDIA の Kimodo）は<b>30関節で動きを生成し、77関節に戻して出力</b>する。</li>
+      <li>30関節に入らない47関節（指の途中の関節、HeadEnd、ToeEnd など）は<b>基準姿勢のまま</b>。そのため<b>指は曲がらない</b>。</li>
+      <li>関節数は学習済みモデルの仕様（出力サイズが30関節分で固定）。増やすには再学習が必要。</li>
+    </ul>
+
+    <h3>このアプリの骨格</h3>
+    <ul>
+      <li>棒人間は MotionBricks の BVH から組み立てた <b>77関節</b>で、名前・順番・親子関係ともに SOMA と1対1で一致。</li>
+      <li>元のクリップにある一番上の <code>Root</code>（原点に置かれるだけの節点）は除き、<code>Hips</code> を根にしている。</li>
+      <li>リアルタイム生成でも、起動時にエンジンの関節名と照合し、合わなければエラーで止まる。</li>
+    </ul>
+
+    <h3>MotionBricks と SOMA の相性</h3>
+    <ul>
+      <li>MotionBricks の人間用モデルは SOMA で学習されている（もう1つは Unitree G1 ロボット用）。<b>人間を動かすなら SOMA が唯一の選択肢</b>。</li>
+      <li>エンジンは SOMA の30関節の名前を前提にし、足の接地や体の向きも SOMA の関節で計算する。</li>
+      <li>別の骨格（Mixamo、VRM、自作リグなど）で使うには<b>リターゲット</b>が必要。名前だけ合わせると、体型の違いで足の滑りやめり込みが出やすい。</li>
+      <li>おすすめは「<b>動きは SOMA で作り、見た目は後から合わせる</b>」。キャラクターのメッシュを SOMA の骨格にスキニングするか、表示のときだけリターゲットする。</li>
+    </ul>
+
+    <h3>普及状況（見立て）</h3>
+    <ul>
+      <li>仕様はオープンで汎用を狙っているが、公開から1年足らず。今のところ使われているのは主に NVIDIA のプロジェクト（MotionBricks、Kimodo、GEM-X、SOMA Retargeter）と BONES-SEED データセット。</li>
+      <li>SMPL や Mixamo の骨格のような業界標準とまではまだ言えない。</li>
+    </ul>
+
+    <h3>出典</h3>
+    <ul class="note">
+      <li><a href="https://arxiv.org/abs/2603.16858" target="_blank">SOMA: Unifying Parametric Human Body Models（arXiv）</a></li>
+      <li><a href="https://research.nvidia.com/labs/sil/projects/kimodo/docs/key_concepts/skeleton.html" target="_blank">Kimodo docs: Skeleton</a> ／ <a href="https://research.nvidia.com/labs/sil/projects/kimodo/docs/user_guide/output_formats.html" target="_blank">Output formats</a></li>
+      <li><a href="https://nvlabs.github.io/SOMA-X/stable/EXPLAINABILITY.html" target="_blank">SOMA-X Explainability</a></li>
+      <li><a href="https://developer.nvidia.com/blog/adapt-human-motion-for-robots-with-nvidia-soma-retargeter" target="_blank">NVIDIA blog: SOMA Retargeter</a> ／ <a href="https://huggingface.co/nvidia/motionbricks" target="_blank">MotionBricks（Hugging Face）</a></li>
+      <li>ローカル: <code>third_party/motionbricks-mlx/model-rs/src/config.rs</code>（<code>num_joints: 30</code>）、<code>runtime/contract.rs</code>（<code>SOMA_JOINT_NAMES</code>）、<code>runtime/engine.rs</code></li>
+    </ul>
+    <p class="note">2026年12月時点の調査。</p>
+  </div>
+</dialog>
+<script type="module" src="js/help.js"></script>
 <script type="module" src="js/main.js"></script>
 </body>
 </html>
