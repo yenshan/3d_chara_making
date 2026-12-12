@@ -169,12 +169,13 @@ if (!fs.existsSync(ENGINE)) {
   }
   send({ cmd: 'reset' });
   const control = { gait: 'walk', dir: [0, 1], speed: 1.3 };
-  send({ cmd: 'control', ...control });
+
   const live = new LiveMotion(fig);
   live.map = ready.joints.map(n => index.get(n));
   globalThis.window = { engine: { send } };
   let crossings = 0, peak = 0, landed = false, clearance = Infinity;
   const tags = new Set();
+  live.steer(control.dir, control.gait, control.speed);
   live.request();
   for (let i = 0; i < 360; i++) {
     if (live.pending) live.onLine(JSON.stringify(await next()));
@@ -196,6 +197,37 @@ if (!fs.existsSync(ENGINE)) {
     }
     if (!live.actionName && hips.z > 3.6 && hips.y < 1.1) landed = true;
   }
+  async function tickLive() {
+    if (live.pending) live.onLine(JSON.stringify(await next()));
+    live.advance(1 / 60);
+  }
+  live.steer(null, 'stop', 0);
+  for (let i = 0; i < 120; i++) await tickLive();
+  const tracked = ['Hips', 'LeftFoot', 'RightFoot', 'Head', 'LeftHand'];
+  const anchor = tracked.map(name => fig.world(name));
+  const drift = tracked.map(() => 0);
+  let headStep = 0, prevHead = anchor[3];
+  for (let i = 0; i < 360; i++) {
+    await tickLive();
+    tracked.forEach((name, k) => {
+      const point = fig.world(name);
+      drift[k] = Math.max(drift[k], point.distanceTo(anchor[k])*1000);
+      if (name === 'Head') {
+        headStep = Math.max(headStep, point.distanceTo(prevHead)*1000);
+        prevHead = point;
+      }
+    });
+  }
+  console.log('  idle drift mm', tracked.map((n,i) => n+' '+drift[i].toFixed(2)).join(', '));
+  check(drift.slice(0,3).every(d => d < 0.1), 'hips and feet stay planted during idle');
+  check(drift[3] > 0.5 && drift[3] < 10 && headStep < 0.3, `gentle breathing (peak head step ${headStep.toFixed(3)} mm)`);
+  live.steer([1,0], 'stop', 0);
+  for (let i = 0; i < 120; i++) await tickLive();
+  check(fig.bodyFrame().fwd.x > 0.75, 'idle releases for a standing turn');
+  const start = fig.world('Hips');
+  live.steer([1,0], 'walk', 1.3);
+  for (let i = 0; i < 90; i++) await tickLive();
+  check(fig.world('Hips').x - start.x > 0.6, 'walk resumes from idle');
   delete globalThis.window;
   check(crossings === 1 && Number.isFinite(clearance) && tags.size === 5 && peak > 1.45 && clearance >= 0.89 && landed, `climb and resume walking (peak ${peak.toFixed(2)}, lowest foot over box ${clearance.toFixed(2)})`);
   proc.kill();

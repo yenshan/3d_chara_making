@@ -19,6 +19,9 @@ export class LiveMotion {
     this.control = { dir: [0, 1], gait: 'stop', speed: 0 };
     this.sent = null;
     this.starved = 0;
+    this.stopTime = 0;
+    this.breathTime = 0;
+    this.breathWeight = 0;
     this.rates = [];       // playback rate per action target (index = frame tag - 1); others play at 1
   }
 
@@ -45,6 +48,10 @@ export class LiveMotion {
   }
 
   reset() {
+    this.control = { dir: [0, 1], gait: 'stop', speed: 0 };
+    this.stopTime = 2; // the engine starts in a planted stance
+    this.breathTime = this.breathWeight = 0;
+    this.actionStarted = false;
     this.actionName = null;
     this.queue.length = 0;
     this.phase = 0;
@@ -96,6 +103,7 @@ export class LiveMotion {
     const c = this.control, s = this.sent;
     const turned = s && (c.dir[0] * s.dir[0] + c.dir[1] * s.dir[1]) < Math.cos((3 * Math.PI) / 180);
     if (!force && s && !turned && s.gait === c.gait && Math.abs(s.speed - c.speed) < 0.05) return;
+    if (s) this.stopTime = 0; // includes turns in place
     window.engine.send({ cmd: 'control', dir: c.dir, gait: c.gait, speed: c.speed });
     this.sent = { dir: [...c.dir], gait: c.gait, speed: c.speed };
   }
@@ -108,6 +116,7 @@ export class LiveMotion {
    * rates[i]: playback rate of the motion into target i (1 = as generated, 2 = twice as fast).
    */
   action(targets, early = [], hold = 1, rates = [], name = 'punch') {
+    this.stopTime = 0;
     this.actionName = name;
     this.actionStarted = false;
     this.rates = rates;
@@ -138,15 +147,35 @@ export class LiveMotion {
     if (tag) this.actionStarted = true;
     else if (this.actionStarted) this.actionName = null;
     const rate = tag > 0 && tag <= this.rates.length ? this.rates[tag - 1] : 1;
-    this.phase += dt * this.fps * rate;
+    // Finish the stopping step (including queued frames), then ease playback
+    // to rest. Holding the queue also keeps the engine near the displayed pose.
+    const stopping = this.control.gait === 'stop' && !this.actionName && !tag;
+    this.stopTime = stopping ? this.stopTime + dt : 0;
+    const settle = Math.min(1, Math.max(0, (this.stopTime - 1.15) / 0.45));
+    const rest = settle * settle * (3 - 2 * settle);
+    this.breathWeight = Math.max(rest, this.breathWeight - dt * 5);
+    this.breathTime = this.breathWeight > 0 ? this.breathTime + dt : 0;
+    this.phase += dt * this.fps * rate * (1 - rest);
     while (this.phase >= 1 && this.queue.length > 2) { this.queue.shift(); this.phase -= 1; }
     if (this.phase > 1) { this.phase = 1; this.starved++; } // waiting for the engine: hold the last frame
-    this.fig.setFrames(this.queue[0], this.queue[1], this.phase);
+    this.pose();
     this.request();
     return true;
   }
 
-  pose() { if (this.ready()) this.fig.setFrames(this.queue[0], this.queue[1], this.phase); }
+  pose() {
+    if (!this.ready()) return;
+    this.fig.setFrames(this.queue[0], this.queue[1], this.phase);
+    if (!this.breathWeight) return;
+    // Local Z bends the SOMA spine. Counter-rotate the neck to steady the gaze.
+    const cycle = this.breathTime * 2 * Math.PI / 4.4;
+    const breath = this.breathWeight * (Math.sin(cycle) + 0.08 * Math.sin(2 * cycle));
+    const { Spine2, Chest, Neck1 } = this.fig.bones;
+    Spine2.rotateZ(-0.004 * breath);
+    Chest.rotateZ(-0.005 * breath);
+    Neck1.rotateZ(0.008 * breath);
+    Spine2.updateMatrixWorld(true);
+  }
 
   stats() {
     const g = [...this.genMs].sort((a, b) => a - b);
