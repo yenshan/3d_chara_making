@@ -12,6 +12,8 @@
 //!       (a target in motion: the generated motion arrives at the first with their velocity).
 //!       `hold` extra generations then keep the last pose still, and steering takes over again.
 //!       (The app sends a punch this way: the wind-up, then the strike as a pose in motion.)
+//!   {"cmd":"vault","origin":[x,z],"dir":[x,z],"height":0.75,"half":0.48,"speed":1.3}
+//!       place an official SOMA jump primitive at the box in viewer space
 //!   {"cmd":"step","n":8}      generate (if needed) and play n frames at 30 Hz, return them
 //!   {"cmd":"reset"}           stand at the origin again
 //!   {"cmd":"quit"}
@@ -26,6 +28,7 @@
 //!   {"type":"error","message":"..."}
 //! Logs go to stderr.
 
+mod vault;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
@@ -56,7 +59,7 @@ const ACTION_TOKENS: [i32; 2] = [6, 7];
 /// Poses to move through, holding the last (see the "action" request).
 struct Action {
     /// target poses and how many frames before reaching each to move on
-    stages: Vec<(Vec<Vec<Transform>>, usize)>,
+    stages: Vec<vault::Stage>,
     /// stages generated so far
     next: usize,
     /// the last pose, still, for holding it
@@ -152,6 +155,9 @@ struct Engine {
     // what the playing motion was generated for
     generated: Option<(Vec3, Gait, f32)>,
     action: Option<Action>,
+    vaults: Option<vault::Vaults>,
+    ik: TargetPoseIkCorrector,
+    crossing: Option<vault::Crossing>,
     frame: u64,
     /// what the playing motion was generated toward (see "tags" in the frames reply)
     tag: u8,
@@ -172,6 +178,9 @@ impl Engine {
         let player = GeneratedMotionPlayer::new(engine, &skeleton, 32)?;
         let mut e = Engine {
             pose: skeleton.reference_local_transforms().to_vec(),
+            vaults: vault::Vaults::load(&skeleton).map_err(|e| eprintln!("vaults disabled: {e:#}")).ok(),
+            crossing: None,
+            ik: TargetPoseIkCorrector::new(&skeleton, create_soma_target_pose_ik_rig(&skeleton)?)?,
             skeleton,
             walk,
             jog,
@@ -217,6 +226,9 @@ impl Engine {
         self.speed = 0.0;
         self.generated = None;
         self.action = None;
+        self.crossing = None;
+        self.ik.clear_pins();
+        self.tag = 0;
         self.frame = 0;
         Ok(())
     }
@@ -264,12 +276,46 @@ impl Engine {
                 .and_then(|e| e.get(i))
                 .and_then(Value::as_u64)
                 .map_or(TRANSITION_EARLY_BY, |e| (e as usize).min(MAX_TRANSITION_EARLY_BY_FRAMES));
-            stages.push((target, e));
+            stages.push((target, Self::action_settings(e)));
         }
         // holding: the last pose of the last target, still
         let hold_target = vec![stages.last().unwrap().0[MODEL_POSES_PER_TOKEN - 1].clone(); MODEL_POSES_PER_TOKEN];
         let holds = req.get("hold").and_then(Value::as_u64).unwrap_or(1).min(4) as u32;
+        self.crossing = None;
         self.action = Some(Action { stages, hold_target, next: 0, holds });
+        Ok(())
+    }
+
+    fn action_settings(early: usize) -> TargetPoseInferenceParams {
+        let mut settings = TargetPoseInferenceParams::new(early, 4);
+        settings.allowed_token_counts = Some(ACTION_TOKENS.to_vec());
+        settings
+    }
+
+    fn vault(&mut self, req: &Value) -> Result<()> {
+        let origin = &req["origin"];
+        let dir = &req["dir"];
+        let center = self.to_runtime.point(Vec3::new(num(origin.get(0))?, 0., num(origin.get(1))?));
+        let f = self.viewer_dir_to_runtime(num(dir.get(0))?, num(dir.get(1))?);
+        let pivot = Transform::new(center, quat_from_axis_angle(Vec3::new(0., 0., 1.), (-f.x()).atan2(f.y())));
+        let height = num(req.get("height"))?;
+        let stages = if height < 0.5 {
+            // Approach, tread and exit use the same walk target as ordinary locomotion.
+            let walk = self.target(Gait::Walk, 1.25)?;
+            [-1.2, 0., 1.2].into_iter().map(|y| {
+                let mut settings = Self::action_settings(0);
+                settings.allowed_token_counts = Some(vec![9, 10]);
+                (place_target_poses(center + f * y, f, walk), settings)
+            }).collect()
+        } else {
+            self.vaults.as_ref().context("missing vault clips")?.place(
+            pivot, height, num(req.get("speed"))?)?
+        };
+        self.crossing = Some(vault::Crossing::new(&self.skeleton, pivot, height, num(req.get("half"))?, &stages)?);
+        // Turning next to a box can put the entry behind the character.
+        // Start directly toward the crossing instead of stepping backwards.
+        let skip_entry = (stages[0].0[0][0].p - self.pose[0].p).dot(f) < -0.1;
+        self.action = Some(Action { stages, next: usize::from(skip_entry), hold_target: vec![], holds: 0 });
         Ok(())
     }
 
@@ -277,25 +323,30 @@ impl Engine {
     /// Returns None when there is no action (or it is over): steering decides then.
     fn maybe_generate_action(&mut self, dt: f32) -> Result<Option<Option<f64>>> {
         let Some(action) = &mut self.action else { return Ok(None) };
-        if action.next > 0 && self.player.time_to_transition() > dt as f64 {
+        if action.next > 0 && self.tag != 0 && self.player.time_to_transition() > dt as f64 {
             return Ok(Some(None)); // still moving into (or holding) a pose
         }
-        let (target, early) = if action.next < action.stages.len() {
+        let (target, settings) = if action.next < action.stages.len() {
             action.next += 1;
             self.tag = action.next as u8;
             action.stages[action.next - 1].clone()
         } else if action.holds > 0 {
             action.holds -= 1;
             self.tag = 255;
-            (action.hold_target.clone(), TRANSITION_EARLY_BY)
+            (action.hold_target.clone(), Self::action_settings(TRANSITION_EARLY_BY))
         } else {
             self.action = None;
+            self.crossing = None;
+            self.ik.clear_pins();
             self.generated = None; // force a generation toward the steering target
             return Ok(None);
         };
-        let mut settings = self.settings.clone();
-        settings.allowed_token_counts = Some(ACTION_TOKENS.to_vec());
-        settings.transition_early_by_frames = early;
+        if settings.ik_pin_mask == ik_pin::LEFT_HAND {
+            let pin = self.crossing.as_ref().context("missing obstacle")?.hand_pin(&self.skeleton)?;
+            self.ik.capture_pins(&pin, settings.ik_pin_mask)?;
+        } else if self.crossing.is_none() || self.tag != 3 {
+            self.ik.capture_pins(&target[0], settings.ik_pin_mask)?;
+        }
         let t0 = Instant::now();
         self.player.generate(&target, &settings, None)?;
         self.generated = None; // the playing motion is not a steering one
@@ -370,7 +421,22 @@ impl Engine {
                 gens.push(ms);
             }
             self.player.sample_into(dt, &mut self.pose)?;
+            // Same order as Scene Preview: sample, ease in IK, record the corrected pose.
+            let vault = self.crossing.as_ref().filter(|c| c.height >= 0.5);
+            if let Some(crossing) = vault { crossing.guide(&mut self.pose); }
+            if self.action.is_some() {
+                let duration = self.player.playback_duration();
+                let t = match (&self.crossing, self.tag) {
+                    (Some(crossing), 3) => crossing.release(&self.pose),
+                    _ => (1.0 - 2.0 * self.player.time_to_transition() / duration.max(1e-6)).clamp(0., 1.) as f32,
+                };
+                self.ik.apply(&mut self.pose, t * t * (3. - 2. * t))?;
+            }
+            if let Some(crossing) = vault { crossing.clear_rim(&self.skeleton, &mut self.pose); }
             self.player.record_pose(dt, &self.pose)?;
+            if let Some(step) = self.crossing.as_ref().filter(|c| c.height < 0.5) {
+                step.step_over(&self.skeleton, &mut self.pose);
+            }
             tags.push(self.tag.to_string());
             // root back to the viewer's Y-up space; the other joints are local to their parents
             let root = self.from_runtime * self.pose[0];
@@ -418,6 +484,7 @@ fn main() -> Result<()> {
     let ready = json!({
         "type": "ready",
         "fps": FPS,
+        "vaults": engine.vaults.is_some(),
         "precision": precision,
         "joints": names,
         "parents": engine.skeleton.parent_indices(),
@@ -440,6 +507,7 @@ fn main() -> Result<()> {
                     engine.step(n as usize).map(Some)
                 }
                 Some("reset") => engine.reset().map(|_| None),
+                Some("vault") => engine.vault(&req).map(|_| None),
                 Some("action") => engine.action(&req).map(|_| None),
                 Some("quit") => std::process::exit(0),
                 other => bail!("unknown cmd {other:?}"),

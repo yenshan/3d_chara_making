@@ -1,7 +1,7 @@
 // Headless checks (no browser): 77-joint playback matches the BVH, feet touch the ground,
 // and the cloth stays stable while walking.  Run: npm test
-import { approach, startClimb, clearBox } from '../web/js/box.js';
-import { WalkMotion, soleHeight } from '../web/js/walk.js';
+import { boxes, approach, startClimb } from '../web/js/box.js';
+import { WalkMotion, soleHeight, bootPoint, sole } from '../web/js/walk.js';
 import { LiveMotion } from '../web/js/live.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -225,39 +225,72 @@ if (!fs.existsSync(ENGINE)) {
     }
     moved.push({ gait, dir, d: last.clone().sub(first).setY(0) });
   }
-  send({ cmd: 'reset' });
-  const control = { gait: 'walk', dir: [0, 1], speed: 1.3 };
-
   const live = new LiveMotion(fig);
   live.map = ready.joints.map(n => index.get(n));
   globalThis.window = { engine: { send } };
-  let crossings = 0, peak = 0, landed = false, clearance = Infinity;
-  const tags = new Set();
-  live.steer(control.dir, control.gait, control.speed);
-  live.request();
-  for (let i = 0; i < 360; i++) {
-    if (live.pending) live.onLine(JSON.stringify(await next()));
-    const path = i && !live.actionName && approach(fig.world(SOMA.hips), control);
-    if (path) {
-      startClimb(live, path);
-      crossings++;
-    }
-    live.advance(1 / 60);
-    if (live.actionName === 'climb') clearBox(fig);
-    tags.add(live.queue[0].tag);
-    const hips = fig.world(SOMA.hips);
-    peak = Math.max(peak, hips.y);
-    for (const side of ['Left', 'Right']) {
-      for (const bone of ['ToeEnd', 'ToeBase', 'Foot']) {
-        const foot = fig.world(side + bone);
-        if (Math.abs(foot.x) < 0.48 && Math.abs(foot.z - 3) < 0.48) clearance = Math.min(clearance, foot.y);
-      }
-    }
-    if (!live.actionName && hips.z > 3.6 && hips.y < 1.1) landed = true;
-  }
   async function tickLive() {
-    if (live.pending) live.onLine(JSON.stringify(await next()));
+    if (live.pending) {
+      const m = await next();
+      if (m.type === 'error') throw new Error(m.message);
+      live.onLine(JSON.stringify(m));
+    }
     live.advance(1 / 60);
+  }
+
+  // Measure the rendered sole rings, including heels, on interpolated frames.
+  const samples = [1,-1].map(sign => sole.flatMap(([y,w,d,z]) =>
+    Array.from({length:16}, (_,i) => {
+      const a = i*Math.PI/8;
+      return bootPoint(new THREE.Vector3(),sign,w*Math.sin(a),y,z+d*Math.cos(a)).multiplyScalar(0.001);
+    })));
+  const point = new THREE.Vector3();
+  check(ready.vaults, 'official SOMA vault primitives and clips loaded');
+  for (const [gait,speed] of [['jog',2.6],['walk',1.3]]) {
+    if (live.pending) await next();
+    live.reset();
+    live.steer([0,1],gait,speed);
+    const crossings = [];
+    for (let i=0; i<1300; i++) {
+      const path = i && !live.actionName && approach(fig.world('Hips'), live.control);
+      if (path) {
+        startClimb(live,path);
+        crossings.push({box:path.box, support:0, contact:0, gap:Infinity, wrist:Infinity, knee:Infinity, tags:new Set()});
+      }
+      await tickLive();
+      const hips = fig.world('Hips');
+      if (!crossings.length) continue;
+      const rec = crossings.at(-1);
+      const {center,height,half} = rec.box;
+      const inside = p => Math.max(Math.abs(p.x-center.x),Math.abs(p.z-center.z)) <= half;
+      rec.tags.add(live.queue[0].tag);
+      const hand = fig.world('LeftHand');
+      if (inside(hand)) rec.wrist = Math.min(rec.wrist,hand.y-height);
+      let support = Infinity;
+      for (const [j,side] of ['Left','Right'].entries()) {
+        const knee = fig.world(side+'Shin');
+        if (inside(knee)) rec.knee = Math.min(rec.knee,knee.y-height);
+        const foot = fig.bones[side+'Foot'];
+        for (const local of samples[j]) {
+          point.copy(local).applyMatrix4(foot.matrixWorld);
+          support = Math.min(support, Math.abs(point.y - (inside(point) ? height : 0)));
+          if (inside(point)) rec.gap = Math.min(rec.gap,point.y-height);
+        }
+      }
+      if (height < 0.5 && Math.abs(hips.z-center.z) < 0.67) {
+        rec.support = Math.max(rec.support, support);
+        const left = fig.world('LeftFoot');
+        if (inside(left) && Math.abs(left.y - height - 0.066) < 0.01) rec.contact++;
+      }
+      if (hips.z>boxes.at(-1).center.z+2 && !live.actionName) break;
+    }
+    check(crossings.length===3 && fig.world('Hips').z>20 && !live.actionName, gait+' resumes beyond three boxes');
+    for (const [i,{box,gap,knee,wrist,tags,support,contact}] of crossings.entries()) {
+      check(box===boxes[i] && [1,2,3].every(t=>tags.has(t)), gait+' entry, crossing and exit '+box.height+' m');
+      if (box.height < 0.5) check(contact>=12 && support<0.02, 'grounded step '+contact+' frames, max gap '+support);
+      check(gap>=0 && knee>0.05, 'soles and knees clear the top');
+      check(box.height<0.5 ? wrist>0.15 : wrist>=0.018 && wrist<0.065,
+        'wrist clearance '+(wrist===Infinity ? 'outside box' : Math.round(wrist*1000)+' mm'));
+    }
   }
   live.steer(null, 'stop', 0);
   for (let i = 0; i < 120; i++) await tickLive();
@@ -307,7 +340,6 @@ if (!fs.existsSync(ENGINE)) {
   check(cadence >= 100 && cadence <= 135 && pace>1.1 && pace<1.45,
     `relaxed walk: ${cadence} steps/min at ${pace.toFixed(2)} m/s`);
   delete globalThis.window;
-  check(crossings === 1 && Number.isFinite(clearance) && tags.size === 5 && peak > 1.45 && clearance >= 0.89 && landed, `climb and resume walking (peak ${peak.toFixed(2)}, lowest foot over box ${clearance.toFixed(2)})`);
   proc.kill();
   check(finite, 'all generated frames finite');
   const [w1, w2, jog, stop] = moved;

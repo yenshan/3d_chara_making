@@ -14,7 +14,7 @@ npm test                   # ブラウザ無しで再生精度・布の安定性
 ## リアルタイム生成（操作できる）
 「歩き方」の既定。操作に合わせて MotionBricks がその場で動きを生成する（M1で1回あたり約13〜19ms、1回で約1秒分）。
 - 矢印キー（キャラ基準）: ↑ 前進／↓ 後ろに振り返る／← 左に30度／→ 右に30度（1回押すごと）
-- 初期位置から ↑ を押し続けると、前方3mにある高さ90cmの箱を自動で乗り越える。箱に合わせた4つの目標姿勢の間を MotionBricks が生成し、足のめり込みを脚のIKで補正する。動作中はパンチを受け付けず、着地後に移動操作に戻る。
+- 初期位置から ↑ を押し続けると、前方4m、11m、18mの順に箱を越える。30cmは左足を天板に置いて右足から向こう側へ降り、75cmと90cmは左手をついて脚を横に抜く。着地後に移動操作に戻る。
 - Space: 腰を落とした右ストレート。アプリが「構えて拳を引いたポーズ」と「打ち終わりのポーズ」（`web/js/punchpose.js`）を作り、MotionBricks がそれらを順にたどる動きを生成する（エンジンの `action` 要求）。打つ瞬間を速くするため、打ち終わりの目標は「伸び切ってすぐ引き戻す」動きのあるポーズにし、そこへ向かう区間だけ1.8倍速で再生する（`web/js/main.js` の `STRIKE_AT` / `PUNCH_RATES`）。少し保持してから立ち姿勢か歩きに戻る。歩きながらでも出せる
   （録画済みモーションの再生中は、腕だけを動かす簡易版 `web/js/punch.js`）
 - WASD: カメラから見た向きに歩く。Shift を押している間は走る（「走る」をオンにすると逆）
@@ -27,12 +27,18 @@ npm test                   # ブラウザ無しで再生精度・布の安定性
 画面は数フレーム先まで先読みして補間再生し、足りなくなる前に次を要求する。
 three.js はローカル（`web/vendor/three` → `node_modules/three`）から読み込むのでオフラインで動く。
 
+### 箱の乗り越え
+NVIDIA の [Smart Primitives と IK Pins](https://github.com/NVlabs/motionbricks/blob/main/docs/smart_primitive_editor.md#ik-pins) を使う。30cmでは MotionBricks の通常歩行に脚のIKを適用し、片足が地面か天板に残るようにする。走っている場合も段差では歩行に切り替える。75cmと90cmには `jump_0_75m` の片手を使う動作を適用する。アプリ側で箱の高さと奥行きに合わせて目標姿勢と着地点を調整し、生成した姿勢に対して靴底と左手のめり込みを補正する。
+
+`./start.sh --build-engine` は不足している公式サンプルのBVHファイルをダウンロードする（初回はネット接続が必要）。サンプルは[評価用ライセンス](https://github.com/NVlabs/motionbricks/blob/main/assets/motions/LICENSE.txt)に従い、リポジトリには含めない。
+
 ### スクリーンショット（動作確認用）
 ```
 CHARA_SCREENSHOT=/tmp/shot.png CHARA_VIEWS=front,side,back npx electron .
 ```
 起動6秒後（`CHARA_SCREENSHOT_DELAY` ミリ秒で変更）に指定の視点（front/side/back/top/legs/face/hand）で撮影して終了する。
 `CHARA_MOTION=<歩き方の名前の一部>` で歩き方を選び、`CHARA_DEMO=1` でリアルタイム生成を決まったルート（歩く→曲がる→走る→止まる）で動かす。
+`CHARA_DEMO=vault ./start.sh` で3つの箱に向かって自動で直進する。
 
 ## MotionBricks（NVIDIAのモーション生成AI）でモーションを作る
 MLX版（Apple Silicon用）を `third_party/` に入れて使う。初回のみ:

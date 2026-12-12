@@ -8,6 +8,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
 if [ "$1" == "--build-engine" ]; then
+  bash scripts/fetch_vaults.sh
   # model-rs needs Rust >= 1.88: use the first rustc on PATH or in rustup's toolchains that is new enough
   pick=""
   for rc in "$(command -v rustc)" "$HOME"/.rustup/toolchains/*/bin/rustc; do

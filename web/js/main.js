@@ -7,7 +7,7 @@ import { buildAdventurer, capeTrim } from './adventurer.js';
 import { makeSkirt, makeCape } from './cloth.js';
 import { WalkMotion } from './walk.js';
 import { LiveMotion, liveAvailable } from './live.js';
-import { makeBox, approach, startClimb, clearBox } from './box.js';
+import { makeBox, approach, startClimb } from './box.js';
 import { Punch } from './punch.js';
 import { makePunchPoses, strikeInMotion, previewPunchPose } from './punchpose.js';
 
@@ -175,13 +175,14 @@ async function loadMotion(name) {
     punch = new Punch(fig);
     scene.add(fig.mesh);
   }
-  box.visible = !!m.live;
+  box.visible = false;
   controlsPanel.show(!!m.live);
   if (m.live) {
     try {
       info.textContent = 'エンジン起動中…（初回はモデルの読み込みに数秒かかります）';
       live ??= new LiveMotion(fig);
       await live.start();
+      box.visible = live.vaults;
       for (let i = 0; i < 200 && !live.ready(); i++) await new Promise((r) => setTimeout(r, 25));
       if (!live.ready()) throw new Error('エンジンからフレームが届きません');
     } catch (err) {
@@ -194,11 +195,12 @@ async function loadMotion(name) {
       return;
     }
     goal = null;
-    heading = null;
+    heading = DEMO ? null : [0, 1];
     liveTime = 0;
     loop = null;
     rootOffset = new THREE.Vector3();
-    info.textContent = '↑: 前進（箱は自動で乗り越え）  ↓: 振り返る  ←/→: 左右に30度ずつ旋回  Space: パンチ  WASD: 移動（カメラ基準）  Shift: 走る/歩く  クリック: そこへ歩く';
+    info.textContent = '↑: 前進（30・75・90cmの箱を自動で乗り越え）  ↓: 振り返る  ←/→: 左右に30度ずつ旋回  Space: パンチ  WASD: 移動（カメラ基準）  Shift: 走る/歩く  クリック: そこへ歩く';
+    if (!live.vaults) info.textContent = '箱のデータがありません。./start.sh --build-engine で更新してください。';
     restarting = false;
     buildGarments();
     return;
@@ -325,7 +327,8 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (hit) { goal = hit; heading = null; }
 });
 // ?demo=1: a scripted route (for screenshots / checks without input)
-const DEMO = params.has('demo') ? [[0, 3, 0, 'walk'], [3, 6, 90, 'walk'], [6, 10, 90, 'jog'], [10, 13, 210, 'walk'], [13, 99, 210, 'stop']] : null;
+const DEMO = params.get('demo') === 'vault' ? [[0, Infinity, 0, 'walk']]
+  : params.has('demo') ? [[0, 3, 0, 'walk'], [3, 6, 90, 'walk'], [6, 10, 90, 'jog'], [10, 13, 210, 'walk'], [13, Infinity, 210, 'stop']] : null;
 let liveTime = 0;
 const camFwd = new THREE.Vector3();
 function steer() {
@@ -373,13 +376,12 @@ function tick() {
   hipsPos(prevPelvis);
   if (live) {
     steer();
-    const crossing = !live.actionName && approach(prevPelvis, live.control);
+    const crossing = live.vaults && !live.actionName && approach(prevPelvis, live.control, goal);
     if (crossing) {
       startClimb(live, crossing);
       if (goal && goal.clone().sub(crossing.origin).dot(crossing.forward) < 1.1) goal = null;
     }
     const posed = live.advance(DT * state.speed);
-    if (posed && live.actionName === 'climb') clearBox(fig);
     liveTime += DT * state.speed;
     punch.apply(DT * state.speed, posed);
     stepCloth();

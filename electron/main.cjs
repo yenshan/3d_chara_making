@@ -157,7 +157,7 @@ function createWindow() {
   // CHARA_MOTION=<part of a motion name>, CHARA_DEMO=1 (scripted route in the live mode)
   const qs = new URLSearchParams();
   if (process.env.CHARA_MOTION) qs.set('motion', process.env.CHARA_MOTION);
-  if (process.env.CHARA_DEMO) qs.set('demo', '1');
+  if (process.env.CHARA_DEMO) qs.set('demo', process.env.CHARA_DEMO);
   const q = qs.size ? `?${qs}` : '';
   win.loadURL(`app://local/index.html${q}`);
 }

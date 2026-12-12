@@ -36,6 +36,7 @@ export class LiveMotion {
     const ready = JSON.parse(r.ready);
     this.fps = ready.fps;
     this.loadMs = ready.load_ms;
+    this.vaults = ready.vaults === true;
     const index = new Map(this.fig.list.map((b, i) => [b.name, i]));
     this.map = ready.joints.map((n) => {
       if (!index.has(n)) throw new Error(`engine joint ${n} is not in the figure`);
@@ -141,6 +142,14 @@ export class LiveMotion {
     // a target is one frame (held still) or four frames 1/30 s apart (a pose in motion)
     const poses = targets.map((t) => (Array.isArray(t) ? t.map(toEngine) : toEngine(t)));
     window.engine.send({ cmd: 'action', poses, early, hold });
+  }
+
+  vault(origin, dir, height, half) {
+    this.stopTime = 0;
+    this.actionName = 'climb';
+    this.actionStarted = false;
+    this.rates = [];
+    window.engine.send({cmd: 'vault', origin, dir, height, half, speed: this.control.speed});
   }
 
   ready() { return this.queue.length >= 2; }
