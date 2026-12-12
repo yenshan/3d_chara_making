@@ -81,6 +81,11 @@ check(height > 1.5 && height < 2.0, `skinned model height ${height.toFixed(2)} m
 // Measure the visible skull in its own coordinates, independent of head tilt.
 // White vertices carry the painted face. Hair contributes to the crown.
 const attributes = fig.model.geometry.attributes;
+check(attributes.uv.count === attributes.position.count && attributes.uv.array.every(n => n >= 0 && n <= 1),
+  'texture coordinates for all model vertices');
+const groups = fig.model.geometry.groups;
+check(groups.every((g,i) => fig.model.material[g.materialIndex] &&
+  g.start + g.count === (groups[i+1]?.start ?? fig.model.geometry.index.count)), 'continuous costume and face material groups');
 const local = new THREE.Vector3();
 const toHead = visualHead.matrixWorld.clone().invert();
 let crown = -Infinity, chin = Infinity;
@@ -102,7 +107,7 @@ const h0 = fig.world(SOMA.hips);
 const off = new THREE.Vector3(-h0.x, 0, -h0.z);
 fig.setPose(bvh, frame, off);
 const skirt = makeSkirt(fig), cape = makeCape(fig);
-const CAPS = [[SOMA.thighL, SOMA.thighR, 0.085, 0.085], [SOMA.waist, SOMA.chest, 0.115, 0.12, true], [SOMA.chest, SOMA.neck, 0.12, 0.07, true],
+const CAPS = [[SOMA.thighL, SOMA.thighR, 0.085, 0.085], [SOMA.hips, SOMA.waist, 0.151, 0.136, true], [SOMA.waist, SOMA.chest, 0.115, 0.12, true], [SOMA.chest, SOMA.neck, 0.12, 0.07, true],
   [SOMA.thighL, SOMA.kneeL, 0.085, 0.052], [SOMA.thighR, SOMA.kneeR, 0.085, 0.052], [SOMA.kneeL, SOMA.ankleL, 0.052, 0.04], [SOMA.kneeR, SOMA.ankleR, 0.052, 0.04]];
 const caps = CAPS.map(([a, b, r0, r1, torso]) => ({ a, b, r0, r1, torso, a0: fig.world(a), b0: fig.world(b), a1: fig.world(a), b1: fig.world(b) }));
 const upd = () => caps.forEach((c) => { c.a0.copy(c.a1); c.b0.copy(c.b1); fig.world(c.a, c.a1); fig.world(c.b, c.b1); });

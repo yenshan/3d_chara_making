@@ -93,6 +93,7 @@ const clothMats = {
 const CAPS = [
   // [joint A, joint B, r0, r1, torso?]
   [SOMA.thighL, SOMA.thighR, 0.085, 0.085],          // hips
+  [SOMA.hips, SOMA.waist, 0.151, 0.136, true],     // keep cape outside flared tunic
   [SOMA.waist, SOMA.chest, 0.115, 0.12, true],       // belly / back
   [SOMA.chest, SOMA.neck, 0.12, 0.07, true],         // chest / upper back
   [SOMA.thighL, SOMA.kneeL, 0.085, 0.052],
