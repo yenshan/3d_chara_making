@@ -6,6 +6,9 @@ import { faceTexture, fitHead } from './face.js';
 export function buildAdventurer(fig) {
   const uv = [], positions = [], colors = [], indices = [], joints = [], weights = [];
   const ids = new Map(fig.list.map((b, i) => [b.name, i]));
+  // The model has its own head proportions and neck length. Keep the
+  // animation skeleton unchanged for motion generation and stick view.
+  const headScale = new THREE.Vector3(1.14, 1.08, 1.18);
   const attachment = new THREE.Bone();
   attachment.name = 'AdventurerHead';
   fig.bones.Head.add(attachment);
@@ -40,6 +43,7 @@ export function buildAdventurer(fig) {
           if (shoe) v.set(sign * (0.92*b - 0.392*y), sign * (-0.392*b - 0.92*y), a);
           else v.set(sign*y, sign*b, a);
         }
+        if (bone === 'Head') v.multiply(headScale);
         v.multiplyScalar(0.001).applyMatrix4(fig.list[id].matrixWorld);
         positions.push(v.x, v.y, v.z);
         colors.push(rgb.r, rgb.g, rgb.b);
@@ -60,30 +64,39 @@ export function buildAdventurer(fig) {
   }
 
   // Tunic, fitted waist, brass clasp and folded scarf.
-  loft('Hips', dark, [[-124,93,68,12],[-86,165,104,10],[-26,157,107],[45,133,94]], 16);
-  loft('Hips', teal, [[-48,164,113,7],[-32,161,112,6],[25,146,103],[40,122,90,0,0,'Spine1'],
-    [8,121,91,0,0,'Spine2'],[10,135,103,0,0,'Chest'],[118,164,119,13,0,'Chest'],
-    [193,170,98,5,0,'Chest'],[218,139,81,0,0,'Chest'],[247,63,61,0,0,'Chest']], 16);
-  loft('Hips', 0xd89942, [[-46,166,115,7],[-38,165,115,7]], 16);
-  loft('Spine2', leather, [[-36,140,110],[3,138,107],[22,126,97]], 16);
-  loft('Spine2', gold, [[-10,141,111],[-2,141,111]], 16);
-  oval('Spine2', gold, 0,-6,110,36,30,10,8);
-  oval('Spine2', teal, 0,-6,118,21,19,6,6);
+  loft('Hips', dark, [[-118,87,65,6],[-100,152,96,5],[-65,170,110],[-20,166,111],[45,136,94]], 20);
+  loft('Hips', teal, [
+    [-67,195,140,5],[-53,190,135,4],[-36,181,127,3],[0,159,110,2],[32,143,101],
+    [32,128,94,0,0,'Spine1'],[8,120,89,0,0,'Spine2'],[49,124,92,0,0,'Spine2'],
+    [8,134,98,0,0,'Chest'],[60,147,107,4,0,'Chest'],[103,156,117,12,0,'Chest'],
+    [133,160,116,12,0,'Chest'],[162,162,108,7,0,'Chest'],[187,172,96,1,0,'Chest'],
+    [210,180,84,-3,0,'Chest'],[225,163,76,-5,0,'Chest'],[243,111,65,-7,0,'Chest'],
+    [256,76,56,-5,0,'Chest'],[264,58,49,-5,0,'Chest']], 24);
+  loft('Hips', 0xd89942, [[-66,197,142,5],[-59,195,140,5]], 20);
+  loft('Spine2', leather, [[-44,143,107],[-21,139,104],[7,130,98]], 20);
+  loft('Spine2', gold, [[-41,144,108],[-36,144,108]], 20);
+  loft('Spine2', gold, [[1,133,101],[5,133,101]], 20);
+  oval('Spine2', gold, 0,-18,107,33,27,10,8);
+  oval('Spine2', teal, 0,-18,115,19,17,6,6);
   // Leather belt pouch and stud.
   loft('Spine2', leather, [[-81,31,20,71,-116],[-69,44,30,71,-116],[-5,43,30,71,-116]], 8);
   loft('Spine2', 0x87432b, [[-45,32,34,74,-116],[-22,45,34,74,-116],[1,44,31,74,-116]], 8);
   oval('Spine2', gold, -116,-32,109,9,9,5,6);
-  loft('Neck1', skin, [[-32,56,51],[60,45,44],[54,47,46,0,0,'Neck2']]);
-  loft('Chest', red, [[188,97,101,13],[220,132,108],[247,116,89],[280,91,80,8],[299,80,69,12]]);
-  loft('Chest', 0xe54a32, [[210,129,111,4],[227,134,110],[236,119,97]]);
-  oval('Chest', gold, 0,198,115,28,33,9,8);
-  oval('Chest', 0x19ada9, 0,198,123,16,22,6,6);
-  for (const y of [32,72,112,152]) oval('Chest', gold, 0,y,y < 50 ? 111 : y > 140 ? 116 : y < 100 ? 122 : 130,7,7,5,6);
+  // Flared base of the neck, tapered under the jaw. The top section
+  // follows the shortened visual head even during a turn.
+  loft('Chest', skin, [[216,100,69,-6],[243,75,58,-5],[260,57,50,-5],
+    [23,47,44,0,0,'Neck1'],[-28,44,42,-8,0,'Head'],[9,49,45,-7,0,'Head']], 20);
+  loft('Chest', red, [[175,82,105,13],[205,137,106,3],[225,147,94],
+    [245,119,79,-1],[257,86,67,-2],[267,68,62,-2]], 20);
+  loft('Chest', 0xe54a32, [[194,125,111,5],[209,145,106,4],[220,150,99,3]], 20);
+  oval('Chest', gold, 0,186,117,25,29,9,8);
+  oval('Chest', 0x19ada9, 0,186,125,14,19,6,6);
+  for (const [y,z] of [[24,103],[63,112],[100,128],[136,127]]) oval('Chest', gold, 0,y,z,6,6,5,6);
 
   // Modelled jaw, cheekbones, eyes and layered, swept bangs.
   const head = 'Head';
   loft(head, 0xffffff, [
-    [-52,6,8,56],[-48,22,23,50],[-40,36,41,39],[-28,51,58,29],
+    [-52,9,11,54],[-49,22,25,48],[-40,41,45,35],[-28,56,62,25],
     [-17,62,69,23],[-9,68,74,19],[0,74,80,14],[5,77,83,12],
     [10,79,85,11],[16,81,87,10],[24,83,89,9],[34,84,90,8],
     [44,85,91,7],[56,85,92,7],[72,85,93,6],[102,82,88],
@@ -96,7 +109,7 @@ export function buildAdventurer(fig) {
     [118,100,110,-4,0,head,copper],[158,71,77,-8],[177,26,30,-13]], 16);
   for (let i = -4; i <= 4; i++) {
     const a = i * 0.36;
-    loft(head, i%2 ? hair : 0x81302a, [[-73+10*(i%3),4,5,-117*Math.cos(a),112*Math.sin(a)],
+    loft(head, i%2 ? hair : 0x81302a, [[-58+8*(i%3),4,5,-109*Math.cos(a),100*Math.sin(a)],
       [4,28,29,-90*Math.cos(a),83*Math.sin(a)],[79,34,35,-77*Math.cos(a),79*Math.sin(a)],
       [139,14,18,-61*Math.cos(a),57*Math.sin(a)]], 7);
   }
@@ -114,15 +127,17 @@ export function buildAdventurer(fig) {
     sign = side === 'Left' ? 1 : -1;
     const arm = side+'Arm', fore = side+'ForeArm', hand = side+'Hand';
     const leg = side+'Leg', shin = side+'Shin';
-    loft(arm, cream, [[-58,29,31],[-27,69,68],[28,79,78],[88,72,70],[128,52,52]]);
-    loft(arm, teal, [[100,71,70],[121,66,65],[141,54,54]]);
-    loft(arm, gold, [[122,67,66],[131,63,62]]);
-    loft(arm, skin, [[107,48,48],[174,49,47],[255,39,37],[291,37,35],[314,23,22]]);
-    oval(fore, skin, 0,0,0,39,41,37);
-    loft(fore, skin, [[-22,23,25],[18,40,39],[92,46,43],[143,34,35]]);
-    loft(fore, leather, [[88,49,48],[126,45,43],[228,31,32],[279,35,35]]);
-    for (const [y,r] of [[90,51],[213,36],[255,39]]) loft(fore, gold, [[y,r,r],[y+10,r,r]]);
-    oval(hand, leather, 0,39,4,26,63,43);
+    // Rounded deltoid, tapered sleeve and a narrower wrist.
+    loft(arm, cream, [[-49,21,22],[-37,44,42],[-18,59,57],[12,67,65],
+      [43,69,67],[77,64,63],[101,57,55],[115,49,48]], 16);
+    loft(arm, teal, [[96,60,59],[111,58,56],[129,49,48]], 16);
+    loft(arm, gold, [[112,59,57],[118,56,54]], 16);
+    loft(arm, skin, [[110,45,46],[151,47,48],[184,45,46],[225,40,42],[262,35,36],[288,34,34],[305,23,22]]);
+    oval(fore, skin, 0,0,0,35,37,35);
+    loft(fore, skin, [[-24,22,24],[8,35,35],[51,41,42],[81,42,41],[139,34,35]]);
+    loft(fore, leather, [[89,45,45],[124,41,42],[191,33,34],[234,28,30],[273,29,30]]);
+    for (const [y,r] of [[91,47],[208,34],[250,33]]) loft(fore, gold, [[y,r,r],[y+8,r,r]]);
+    loft(hand, leather, [[-9,20,28],[19,23,34],[47,21,42,3],[74,19,40,4],[90,13,32,4]]);
     for (const bone of fig.list) {
       if (!bone.name.startsWith(hand) || !/\d$/.test(bone.name)) continue;
       const child = bone.children.find(c => c.isBone);
@@ -131,15 +146,18 @@ export function buildAdventurer(fig) {
       const r = bone.name.includes('Thumb') ? 13 : 10;
       loft(bone.name, leather, [[-5,r,r],[length,r,r],[length+6,5,5]], 6);
     }
-    loft(leg, dark, [[-62,56,58],[-8,83,88],[105,82,84],[242,69,71],[383,52,54],[450,46,45]]);
-    oval(shin, dark, 0,0,0,53,55,54);
-    loft(shin, dark, [[-37,39,42],[12,54,53],[102,53,55],[187,46,46]]);
-    loft(shin, leather, [[77,63,65],[157,61,64],[310,42,45],[389,49,49],[444,45,42]]);
-    loft(shin, 0x87432b, [[62,67,68],[115,68,70],[130,60,63]]);
-    for (const [y,r] of [[65,69],[334,51],[370,53]]) loft(shin, gold, [[y,r,r],[y+10,r,r]]);
+    // Fuller upper thighs, a defined knee and curved calf under the boot.
+    loft(leg, dark, [[-47,43,49],[-15,68,76],[21,83,86],[68,89,94],[106,88,93],
+      [168,81,87],[241,71,77],[315,58,63],[368,52,55],[412,50,51],[449,43,43]], 16);
+    oval(shin, dark, 0,0,-4*sign,51,54,53);
+    loft(shin, dark, [[-37,39,42],[12,49,50],[69,51,54],[111,55,57],[184,48,49]]);
+    loft(shin, leather, [[86,58,63],[135,61,68,6],[175,59,65,7],[234,49,56,5],
+      [305,39,43],[352,38,42],[390,45,48],[444,44,44]], 16);
+    loft(shin, 0x87432b, [[74,64,67],[94,63,66],[122,65,71,5],[133,61,69,6]], 16);
+    for (const [y,r] of [[75,67],[339,46],[377,50]]) loft(shin, gold, [[y,r,r+3],[y+8,r,r+3]]);
     shoe = true;
-    loft(side+'Foot', leather, [[-81,61,137,69],[-48,64,137,69],[-21,58,92,29],[24,48,58],[51,43,43]]);
-    loft(side+'Foot', dark, [[-98,59,133,69],[-91,65,141,69],[-75,65,141,69]],16);
+    loft(side+'Foot', leather, [[-81,56,131,67],[-60,59,133,67],[-43,56,122,59],[-19,51,85,27],[19,46,58],[46,41,45]]);
+    loft(side+'Foot', dark, [[-98,55,130,67],[-91,60,136,67],[-75,60,136,67]],16);
     shoe = false;
   }
 
@@ -153,7 +171,7 @@ export function buildAdventurer(fig) {
   geo.computeVertexNormals();
   const model = new THREE.SkinnedMesh(geo, new THREE.MeshStandardMaterial({ map: faceTexture(), vertexColors: true, roughness: 0.79 }));
   model.name = 'Adventurer';
-  model.fitHead = () => fitHead(fig.bones.Head, attachment);
+  model.fitHead = () => fitHead(fig.bones.Head, attachment, fig.bones.Neck1, fig.bones.Chest);
   model.bind(skeleton, new THREE.Matrix4());
   model.castShadow = true;
   model.frustumCulled = false;

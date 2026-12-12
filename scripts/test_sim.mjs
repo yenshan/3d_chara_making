@@ -78,6 +78,23 @@ fig.model.fitHead();
 const bounds = new THREE.Box3().setFromObject(fig.model, true);
 const height = bounds.max.y - bounds.min.y;
 check(height > 1.5 && height < 2.0, `skinned model height ${height.toFixed(2)} m`);
+// Measure the visible skull in its own coordinates, independent of head tilt.
+// White vertices carry the painted face. Hair contributes to the crown.
+const attributes = fig.model.geometry.attributes;
+const local = new THREE.Vector3();
+const toHead = visualHead.matrixWorld.clone().invert();
+let crown = -Infinity, chin = Infinity;
+for (let i = 0; i < attributes.position.count; i++) {
+  if (attributes.skinIndex.getX(i) !== fig.list.indexOf(head)) continue;
+  fig.model.getVertexPosition(i, local).applyMatrix4(toHead);
+  crown = Math.max(crown, local.x);
+  if (attributes.color.getY(i) === 1) chin = Math.min(chin, local.x);
+}
+const heads = height / (crown - chin);
+check(heads > 6.2 && heads < 7, `body proportion: ${heads.toFixed(2)} heads tall`);
+const neck = fig.world('Neck1');
+const neckRatio = visualHead.getWorldPosition(local).distanceTo(neck) / fig.world('Head').distanceTo(neck);
+check(neckRatio > 0.6 && neckRatio < 0.85, `visual neck length ${Math.round(neckRatio*100)}% of motion skeleton`);
 const loop = findLoop(bvh);
 let frame = loop.a;
 fig.setPose(bvh, frame, null);

@@ -77,7 +77,15 @@ export function faceTexture() {
 
 // The engine's idle pose tilts Head's forward axis up by about 15 degrees.
 // Rotate only the visual attachment, preserving nods, turns and the SOMA pose.
-export function fitHead(head, attachment) {
+const chestForward = new THREE.Vector3(), skull = new THREE.Vector3();
+export function fitHead(head, attachment, neck, chest) {
+  // Move the skull towards the base of the neck in posed space. The offset
+  // follows flexion instead of swinging around with the gaze.
+  neck.getWorldPosition(attachment.position);
+  chestForward.setFromMatrixColumn(chest.matrixWorld, 1);
+  head.getWorldPosition(skull);
+  attachment.position.lerp(skull, 0.76).addScaledVector(chestForward, -0.016);
+  head.worldToLocal(attachment.position);
   const m = head.matrixWorld.elements;
   const pitch = Math.atan2(m[5], m[1]);
   attachment.rotation.z = THREE.MathUtils.clamp(pitch * 0.8 + 0.04, 0, 0.27);
