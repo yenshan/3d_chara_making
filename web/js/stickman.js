@@ -124,6 +124,7 @@ export function buildStickFigure(bvh) {
     const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.035, 0.055), jawMat);
     jaw.position.set(-0.02, 0.028, 0.0); // Jaw's frame matches Head's: +X up, +Y forward
     const g = new THREE.Group(); g.name = 'part:Jaw'; g.add(jaw);
+    parts.Jaw?.removeFromParent();
     bones.Jaw.add(g);
     parts.Jaw = g;
   }
@@ -142,6 +143,11 @@ export class StickFigure {
     this.list = list;
     this.parts = parts;
     this.jointNames = bvh.joints.map((j) => j.name);
+  }
+
+  showModel(visible) {
+    this.model.visible = visible;
+    for (const part of Object.values(this.parts)) part.visible = !visible;
   }
 
   /** Same joint names in the same order -> the figure can play this BVH. */

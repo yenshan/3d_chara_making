@@ -8,6 +8,7 @@ import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import * as THREE from 'three';
 import { parseBVH, findLoop } from '../web/js/bvh.js';
+import { buildAdventurer } from '../web/js/adventurer.js';
 import { buildStickFigure, SOMA } from '../web/js/stickman.js';
 import { makeSkirt, makeCape } from '../web/js/cloth.js';
 
@@ -46,6 +47,37 @@ for (const file of ['mb_walk_straight.bvh', 'mb_walk_path.bvh', 'mb_jog_straight
 // ---- cloth on the straight walk (same loop as the app)
 const bvh = load('mb_walk_straight.bvh');
 const fig = buildStickFigure(bvh);
+fig.setPose(bvh, 0, null);
+fig.model = buildAdventurer(fig);
+fig.mesh.add(fig.model);
+fig.setPose(bvh, 35, null);
+const before = fig.list.map(b => b.matrixWorld.clone());
+for (const visible of [true, false, true]) {
+  fig.showModel(visible);
+  if (visible) fig.model.fitHead();
+  fig.mesh.updateMatrixWorld(true);
+  check(fig.model.visible === visible && Object.values(fig.parts).every(p => p.visible !== visible)
+    && fig.list.every((b,i) => b.matrixWorld.equals(before[i])), `toggle model ${visible} without changing pose`);
+}
+const head = fig.bones.Head;
+const visualHead = fig.model.skeleton.bones[fig.list.indexOf(head)];
+const savedHead = head.quaternion.clone();
+for (const pitch of [15, -12]) {
+  const q = head.parent.getWorldQuaternion(new THREE.Quaternion()).invert();
+  head.quaternion.copy(q.multiply(new THREE.Quaternion().setFromAxisAngle(
+    new THREE.Vector3(0,0,1), THREE.MathUtils.degToRad(90 - pitch))));
+  head.updateMatrixWorld(true);
+  fig.model.fitHead();
+  const m = visualHead.matrixWorld.elements;
+  const actual = THREE.MathUtils.radToDeg(Math.atan2(m[5],m[1]));
+  check(Math.abs(actual - Math.min(pitch,0)) < 2, `visual head pitch ${pitch} -> ${actual.toFixed(1)} degrees`);
+}
+head.quaternion.copy(savedHead);
+head.updateMatrixWorld(true);
+fig.model.fitHead();
+const bounds = new THREE.Box3().setFromObject(fig.model, true);
+const height = bounds.max.y - bounds.min.y;
+check(height > 1.5 && height < 2.0, `skinned model height ${height.toFixed(2)} m`);
 const loop = findLoop(bvh);
 let frame = loop.a;
 fig.setPose(bvh, frame, null);

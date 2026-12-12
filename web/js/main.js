@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
 import { parseBVH, findLoop } from './bvh.js';
 import { buildStickFigure, SOMA } from './stickman.js';
+import { buildAdventurer, capeTrim } from './adventurer.js';
 import { makeSkirt, makeCape } from './cloth.js';
 import { LiveMotion, liveAvailable } from './live.js';
 import { makeBox, approach, startClimb, clearBox } from './box.js';
@@ -68,10 +69,11 @@ const state = {
   speed: 1.0,
   paused: false,
   follow: true,
-  skirt: true,
+  skirt: false,
   cape: true,
   wind: 0.0,
-  showColliders: true,
+  display: 'model',
+  showColliders: false,
   wireframe: false,
 };
 const loader = new THREE.FileLoader();
@@ -80,6 +82,7 @@ let punch = null; // Space while playing a BVH: right jab layered over it (live 
 let bvh, loop, frame, rootOffset, skirt, cape, skirtMesh, capeMesh;
 let live = null;      // LiveMotion while the live mode is selected
 let restarting = false;
+const trim = capeTrim();
 const clothMats = {
   skirt: new THREE.MeshStandardMaterial({ color: 0x8a6a45, roughness: 0.9, side: THREE.DoubleSide }),
   cape: new THREE.MeshStandardMaterial({ color: 0x5e6b33, roughness: 0.85, side: THREE.DoubleSide }),
@@ -141,6 +144,18 @@ function drawColliders() {
 // ---------------------------------------------------------------- setup per motion
 const hipsPos = (out = new THREE.Vector3()) => fig.world(SOMA.hips, out);
 
+function updateDisplay() {
+  if (!fig) return;
+  const model = state.display === 'model';
+  fig.showModel(model);
+  clothMats.skirt.color.setHex(model ? 0x164654 : 0x8a6a45);
+  clothMats.cape.color.setHex(model ? 0xffffff : 0x5e6b33);
+  clothMats.cape.map = model ? trim : null;
+  clothMats.cape.needsUpdate = true;
+  const detail = model ? `三角形 ${fig.model.geometry.index.count / 3}` : `パーツ ${Object.keys(fig.parts).length}`;
+  partsInfo.textContent = `関節 ${fig.list.length} / ${detail}`;
+}
+
 async function loadMotion(name) {
   const m = MOTIONS[name];
   restarting = true;
@@ -149,9 +164,12 @@ async function loadMotion(name) {
   if (!fig || !fig.matches(bvh)) {
     if (fig) scene.remove(fig.mesh);
     fig = buildStickFigure(bvh);
+    fig.setPose(bvh, 0, null);
+    fig.model = buildAdventurer(fig);
+    fig.mesh.add(fig.model);
+    updateDisplay();
     punch = new Punch(fig);
     scene.add(fig.mesh);
-    partsInfo.textContent = `関節 ${fig.list.length} / パーツ ${Object.keys(fig.parts).length}`;
   }
   box.visible = !!m.live;
   controlsPanel.show(!!m.live);
@@ -200,6 +218,17 @@ function buildGarments() {
   if (live) live.pose(); else fig.setPose(bvh, frame, rootOffset);
   skirt = makeSkirt(fig);
   cape = makeCape(fig);
+  // The trim follows the simulated cloth, including folds and wind.
+  const { rows, cols } = cape.opt;
+  const uv = new Float32Array(rows * cols * 2);
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const i = (r * cols + c) * 2;
+      uv[i] = c / (cols - 1);
+      uv[i + 1] = r / (rows - 1);
+    }
+  }
+  cape.geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   skirtMesh = new THREE.Mesh(skirt.geometry, clothMats.skirt);
   capeMesh = new THREE.Mesh(cape.geometry, clothMats.cape);
   for (const m of [skirtMesh, capeMesh]) { m.castShadow = m.receiveShadow = true; m.frustumCulled = false; scene.add(m); }
@@ -216,6 +245,7 @@ function buildGarments() {
 const info = document.getElementById('info');
 const partsInfo = document.getElementById('parts');
 const gui = new GUI({ title: '設定' });
+const displayMode = gui.add(state, 'display', { 'PS2風キャラ': 'model', '骨格': 'skeleton' }).name('表示モード (M)').onChange(updateDisplay);
 gui.add(state, 'motion', Object.keys(MOTIONS)).name('歩き方').onChange(loadMotion);
 gui.add(state, 'speed', 0.1, 2, 0.05).name('再生速度');
 gui.add(state, 'paused').name('一時停止');
@@ -240,6 +270,10 @@ let heading = null; // arrow-key facing [x, z]; null while WASD / click steering
 const TURNS = { ArrowLeft: 1, ArrowDown: 2, ArrowRight: 3 }; // quarter turns to the left
 addEventListener('keydown', (e) => {
   if (e.target.closest?.('.lil-gui, dialog')) return;
+  if (e.code === 'KeyM' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (!e.repeat) displayMode.setValue(state.display === 'model' ? 'skeleton' : 'model');
+    return;
+  }
   keys.add(e.code);
   if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) throwPunch(); return; }
   if (!live || !e.code.startsWith('Arrow')) return;
@@ -397,6 +431,7 @@ renderer.setAnimationLoop(() => {
   grid.position.z = Math.round(p.z);
   drawColliders();
   controls.update();
+  if (fig.model.visible) fig.model.fitHead();
   renderer.render(scene, camera);
   frames++;
   const now = performance.now();
