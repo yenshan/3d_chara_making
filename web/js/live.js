@@ -19,6 +19,7 @@ export class LiveMotion {
     this.control = { dir: [0, 1], gait: 'stop', speed: 0 };
     this.sent = null;
     this.starved = 0;
+    this.rates = [];       // playback rate per action target (index = frame tag - 1); others play at 1
   }
 
   /** Start (or reuse) the engine and map its joints onto the figure. */
@@ -70,6 +71,7 @@ export class LiveMotion {
         const s = o + 3 + 4 * k, t = 3 + 4 * this.map[k];
         out[t] = d[s]; out[t + 1] = d[s + 1]; out[t + 2] = d[s + 2]; out[t + 3] = d[s + 3];
       }
+      out.tag = m.tags?.[f] ?? 0; // what this frame was generated toward (0: steering)
       this.queue.push(out);
     }
   }
@@ -97,13 +99,40 @@ export class LiveMotion {
     this.sent = { dir: [...c.dir], gait: c.gait, speed: c.speed };
   }
 
+  /**
+   * Move through poses and hold the last (MotionBricks generates the motion into each; afterwards
+   * the steering takes over again). frames: root xyz + a quaternion per joint, in fig.list order;
+   * a target can also be four such frames 1/30 s apart (a pose in motion);
+   * early[i]: frames before reaching target i to move on to the next;
+   * rates[i]: playback rate of the motion into target i (1 = as generated, 2 = twice as fast).
+   */
+  action(targets, early = [], hold = 1, rates = []) {
+    this.rates = rates;
+    const J = this.map.length;
+    const toEngine = (frame) => {
+      const pose = new Array(3 + 4 * J);
+      for (let i = 0; i < 3; i++) pose[i] = +frame[i].toFixed(4);
+      for (let k = 0; k < J; k++) {
+        const f = 3 + 4 * this.map[k];
+        for (let c = 0; c < 4; c++) pose[3 + 4 * k + c] = +frame[f + c].toFixed(4);
+      }
+      return pose;
+    };
+    // a target is one frame (held still) or four frames 1/30 s apart (a pose in motion)
+    const poses = targets.map((t) => (Array.isArray(t) ? t.map(toEngine) : toEngine(t)));
+    window.engine.send({ cmd: 'action', poses, early, hold });
+  }
+
   ready() { return this.queue.length >= 2; }
 
   /** Advance playback by dt seconds and pose the figure. */
   advance(dt) {
     this.request();
     if (!this.ready()) { this.starved++; return false; }
-    this.phase += dt * this.fps;
+    // frames generated toward an action target may play faster (a strike: see action())
+    const tag = this.queue[0].tag;
+    const rate = tag > 0 && tag <= this.rates.length ? this.rates[tag - 1] : 1;
+    this.phase += dt * this.fps * rate;
     while (this.phase >= 1 && this.queue.length > 2) { this.queue.shift(); this.phase -= 1; }
     if (this.phase > 1) { this.phase = 1; this.starved++; } // waiting for the engine: hold the last frame
     this.fig.setFrames(this.queue[0], this.queue[1], this.phase);

@@ -5,13 +5,22 @@
 //! Requests (stdin):
 //!   {"cmd":"control","dir":[x,z],"gait":"walk"|"jog"|"stop","speed":1.3}
 //!       steering in the viewer's Y-up world: ground direction (x, z), gait, ground speed in m/s
+//!   {"cmd":"action","poses":[[...],[[...],[...],[...],[...]]],"early":[6,0],"hold":1}
+//!       move through targets and hold the last pose: MotionBricks generates the motion into each
+//!       target in turn, moving on `early` frames before it is reached. A target is one pose (one
+//!       frame in the "frames" layout below, viewer space: held still) or four poses 1/30 s apart
+//!       (a target in motion: the generated motion arrives at the first with their velocity).
+//!       `hold` extra generations then keep the last pose still, and steering takes over again.
+//!       (The app sends a punch this way: the wind-up, then the strike as a pose in motion.)
 //!   {"cmd":"step","n":8}      generate (if needed) and play n frames at 30 Hz, return them
 //!   {"cmd":"reset"}           stand at the origin again
 //!   {"cmd":"quit"}
 //!
 //! Replies (stdout):
 //!   {"type":"ready","fps":30,"joints":[...],"parents":[...],"load_ms":...}
-//!   {"type":"frames","frame":i,"n":n,"gens":[ms...],"data":[...]}
+//!   {"type":"frames","frame":i,"n":n,"gens":[ms...],"tags":[t...],"data":[...]}
+//!       tags: per frame, what the motion was generated toward: 0 steering, i (1-based) the
+//!       action's target i, 255 holding the action's last pose (the app speeds up the strike)
 //!       per frame: root position (3, meters, Y up), root quaternion (4, xyzw, Y up),
 //!       then the local quaternion of every other joint (4 each), in "joints" order
 //!   {"type":"error","message":"..."}
@@ -27,7 +36,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use motionbricks_rs::config::checkpoint_dir;
 use motionbricks_rs::metal::model::MetalModel;
-use motionbricks_rs::runtime::math::quat_from_axis_angle;
+use motionbricks_rs::runtime::math::{quat_from_axis_angle, quat_normalize};
 use motionbricks_rs::runtime::*;
 use serde_json::{Value, json};
 
@@ -41,6 +50,20 @@ const WALK: &str = "Neutral_walk_forward_002__A057";
 const JOG: &str = "neutral_jog_ff_180_R_001__A534";
 /// Clip time of the poses used as the moving target (any time inside the steady gait works).
 const TARGET_TIME: f32 = 1.8;
+/// Token counts for moving into an action pose: 6 tokens (0.6 s) is the model's shortest motion.
+const ACTION_TOKENS: [i32; 2] = [6, 7];
+
+/// Poses to move through, holding the last (see the "action" request).
+struct Action {
+    /// target poses and how many frames before reaching each to move on
+    stages: Vec<(Vec<Vec<Transform>>, usize)>,
+    /// stages generated so far
+    next: usize,
+    /// the last pose, still, for holding it
+    hold_target: Vec<Vec<Transform>>,
+    /// generations still to make after the last stage, to hold its pose
+    holds: u32,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Gait {
@@ -128,7 +151,10 @@ struct Engine {
     speed: f32,
     // what the playing motion was generated for
     generated: Option<(Vec3, Gait, f32)>,
+    action: Option<Action>,
     frame: u64,
+    /// what the playing motion was generated toward (see "tags" in the frames reply)
+    tag: u8,
 }
 
 impl Engine {
@@ -158,7 +184,9 @@ impl Engine {
             gait: Gait::Stop,
             speed: 0.0,
             generated: None,
+            action: None,
             frame: 0,
+            tag: 0,
         };
         e.reset()?;
         Ok(e)
@@ -188,8 +216,90 @@ impl Engine {
         self.gait = Gait::Stop;
         self.speed = 0.0;
         self.generated = None;
+        self.action = None;
         self.frame = 0;
         Ok(())
+    }
+
+    /// One pose in the reply layout (viewer space) as local transforms in runtime space.
+    fn pose_from_frame(&self, data: &Value) -> Result<Vec<Transform>> {
+        let data = data.as_array().context("a pose is an array of numbers")?;
+        let reference = self.skeleton.reference_local_transforms();
+        let joints = reference.len();
+        if data.len() != 3 + 4 * joints {
+            bail!("action pose has {} numbers, expected {}", data.len(), 3 + 4 * joints);
+        }
+        let v: Vec<f32> = data.iter().map(|x| num(Some(x))).collect::<Result<_>>()?;
+        let mut pose = reference.to_vec();
+        for (j, t) in pose.iter_mut().enumerate() {
+            let o = 3 + 4 * j;
+            t.q = quat_normalize([v[o], v[o + 1], v[o + 2], v[o + 3]]);
+        }
+        // the root comes in the viewer's Y-up space
+        pose[0] = self.to_runtime * Transform::new(Vec3::new(v[0], v[1], v[2]), pose[0].q);
+        Ok(pose)
+    }
+
+    /// Poses to move through (see the "action" request), the last held for `hold` generations.
+    fn action(&mut self, req: &Value) -> Result<()> {
+        let poses = req.get("poses").and_then(Value::as_array).context("action needs poses")?;
+        if poses.is_empty() || poses.len() > 4 {
+            bail!("action takes 1 to 4 poses");
+        }
+        let early = req.get("early").and_then(Value::as_array);
+        let mut stages = Vec::with_capacity(poses.len());
+        for (i, p) in poses.iter().enumerate() {
+            let in_motion = p.as_array().and_then(|a| a.first()).is_some_and(Value::is_array);
+            let target = if in_motion {
+                let frames = p.as_array().unwrap();
+                if frames.len() != MODEL_POSES_PER_TOKEN {
+                    bail!("a target in motion has {MODEL_POSES_PER_TOKEN} poses");
+                }
+                frames.iter().map(|f| self.pose_from_frame(f)).collect::<Result<Vec<_>>>()?
+            } else {
+                // a held pose: all four target poses the same (zero velocity at the end)
+                vec![self.pose_from_frame(p)?; MODEL_POSES_PER_TOKEN]
+            };
+            let e = early
+                .and_then(|e| e.get(i))
+                .and_then(Value::as_u64)
+                .map_or(TRANSITION_EARLY_BY, |e| (e as usize).min(MAX_TRANSITION_EARLY_BY_FRAMES));
+            stages.push((target, e));
+        }
+        // holding: the last pose of the last target, still
+        let hold_target = vec![stages.last().unwrap().0[MODEL_POSES_PER_TOKEN - 1].clone(); MODEL_POSES_PER_TOKEN];
+        let holds = req.get("hold").and_then(Value::as_u64).unwrap_or(1).min(4) as u32;
+        self.action = Some(Action { stages, hold_target, next: 0, holds });
+        Ok(())
+    }
+
+    /// Generate toward the action pose when it was just requested or the last motion is ending.
+    /// Returns None when there is no action (or it is over): steering decides then.
+    fn maybe_generate_action(&mut self, dt: f32) -> Result<Option<Option<f64>>> {
+        let Some(action) = &mut self.action else { return Ok(None) };
+        if action.next > 0 && self.player.time_to_transition() > dt as f64 {
+            return Ok(Some(None)); // still moving into (or holding) a pose
+        }
+        let (target, early) = if action.next < action.stages.len() {
+            action.next += 1;
+            self.tag = action.next as u8;
+            action.stages[action.next - 1].clone()
+        } else if action.holds > 0 {
+            action.holds -= 1;
+            self.tag = 255;
+            (action.hold_target.clone(), TRANSITION_EARLY_BY)
+        } else {
+            self.action = None;
+            self.generated = None; // force a generation toward the steering target
+            return Ok(None);
+        };
+        let mut settings = self.settings.clone();
+        settings.allowed_token_counts = Some(ACTION_TOKENS.to_vec());
+        settings.transition_early_by_frames = early;
+        let t0 = Instant::now();
+        self.player.generate(&target, &settings, None)?;
+        self.generated = None; // the playing motion is not a steering one
+        Ok(Some(Some(t0.elapsed().as_secs_f64() * 1e3)))
     }
 
     /// A ground direction of the viewer (Y up; x, z) in runtime space (Z up; x, y).
@@ -216,6 +326,9 @@ impl Engine {
 
     /// Generate when nothing is playing, the steering changed, or the transition point is near.
     fn maybe_generate(&mut self, dt: f32) -> Result<Option<f64>> {
+        if let Some(r) = self.maybe_generate_action(dt)? {
+            return Ok(r);
+        }
         let speed = if self.gait == Gait::Stop { 0.0 } else { self.speed };
         let changed = match self.generated {
             None => true,
@@ -242,6 +355,7 @@ impl Engine {
         let settings = self.settings.clone();
         let t0 = Instant::now();
         self.player.generate(&target, &settings, None)?;
+        self.tag = 0;
         self.generated = Some((dir, gait, speed));
         Ok(Some(t0.elapsed().as_secs_f64() * 1e3))
     }
@@ -249,6 +363,7 @@ impl Engine {
     fn step(&mut self, n: usize) -> Result<String> {
         let dt = 1.0 / FPS;
         let mut gens = Vec::new();
+        let mut tags = Vec::with_capacity(n);
         let mut data = String::with_capacity(n * self.pose.len() * 4 * 9);
         for _ in 0..n {
             if let Some(ms) = self.maybe_generate(dt)? {
@@ -256,6 +371,7 @@ impl Engine {
             }
             self.player.sample_into(dt, &mut self.pose)?;
             self.player.record_pose(dt, &self.pose)?;
+            tags.push(self.tag.to_string());
             // root back to the viewer's Y-up space; the other joints are local to their parents
             let root = self.from_runtime * self.pose[0];
             for v in root.p.0.iter().chain(root.q.iter()) {
@@ -271,9 +387,10 @@ impl Engine {
         data.pop();
         let gens: Vec<String> = gens.iter().map(|g| format!("{g:.1}")).collect();
         Ok(format!(
-            "{{\"type\":\"frames\",\"frame\":{},\"n\":{n},\"gens\":[{}],\"data\":[{data}]}}",
+            "{{\"type\":\"frames\",\"frame\":{},\"n\":{n},\"gens\":[{}],\"tags\":[{}],\"data\":[{data}]}}",
             self.frame - n as u64,
-            gens.join(",")
+            gens.join(","),
+            tags.join(",")
         ))
     }
 }
@@ -323,6 +440,7 @@ fn main() -> Result<()> {
                     engine.step(n as usize).map(Some)
                 }
                 Some("reset") => engine.reset().map(|_| None),
+                Some("action") => engine.action(&req).map(|_| None),
                 Some("quit") => std::process::exit(0),
                 other => bail!("unknown cmd {other:?}"),
             }

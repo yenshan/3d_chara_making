@@ -5,6 +5,8 @@ import { parseBVH, findLoop } from './bvh.js';
 import { buildStickFigure, SOMA } from './stickman.js';
 import { makeSkirt, makeCape } from './cloth.js';
 import { LiveMotion, liveAvailable } from './live.js';
+import { Punch } from './punch.js';
+import { makePunchPoses, strikeInMotion, previewPunchPose } from './punchpose.js';
 
 // live: generated on request by the engine process and steered by the user (Electron only)
 // mode 'loop': find a seamless loop inside the take; 'once': play the whole take, then restart
@@ -70,6 +72,7 @@ const state = {
 };
 const loader = new THREE.FileLoader();
 let fig = null; // built from the first loaded BVH (SOMA skeleton, 77 joints)
+let punch = null; // Space while playing a BVH: right jab layered over it (live mode: MotionBricks, see throwPunch)
 let bvh, loop, frame, rootOffset, skirt, cape, skirtMesh, capeMesh;
 let live = null;      // LiveMotion while the live mode is selected
 let restarting = false;
@@ -142,6 +145,7 @@ async function loadMotion(name) {
   if (!fig || !fig.matches(bvh)) {
     if (fig) scene.remove(fig.mesh);
     fig = buildStickFigure(bvh);
+    punch = new Punch(fig);
     scene.add(fig.mesh);
     partsInfo.textContent = `関節 ${fig.list.length} / パーツ ${Object.keys(fig.parts).length}`;
   }
@@ -166,7 +170,7 @@ async function loadMotion(name) {
     liveTime = 0;
     loop = null;
     rootOffset = new THREE.Vector3();
-    info.textContent = '↑: 前進  ↓: 振り返る  ←/→: 左/右を向く  WASD: 移動（カメラ基準）  Shift: 走る/歩く  クリック: そこへ歩く';
+    info.textContent = '↑: 前進  ↓: 振り返る  ←/→: 左/右を向く  Space: パンチ  WASD: 移動（カメラ基準）  Shift: 走る/歩く  クリック: そこへ歩く';
     restarting = false;
     buildGarments();
     return;
@@ -179,7 +183,7 @@ async function loadMotion(name) {
   const h = hipsPos();
   rootOffset = new THREE.Vector3(-h.x, 0, -h.z);
   const secs = ((loop.b - loop.a) * bvh.frameTime).toFixed(2);
-  info.textContent = loop.once ? `通し再生: ${secs} s（終わると最初から）` : `ループ: frames ${loop.a}–${loop.b} (${secs} s)`;
+  info.textContent = (loop.once ? `通し再生: ${secs} s（終わると最初から）` : `ループ: frames ${loop.a}–${loop.b} (${secs} s)`) + '  Space: パンチ';
   restarting = false;
   buildGarments();
 }
@@ -231,6 +235,7 @@ const TURNS = { ArrowLeft: 1, ArrowDown: 2, ArrowRight: 3 }; // quarter turns to
 addEventListener('keydown', (e) => {
   if (e.target.closest?.('.lil-gui, dialog')) return;
   keys.add(e.code);
+  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) throwPunch(); return; }
   if (!live || !e.code.startsWith('Arrow')) return;
   e.preventDefault();
   if (!heading) { const f = fig.bodyFrame().fwd; heading = [f.x, f.z]; }
@@ -241,6 +246,22 @@ addEventListener('keydown', (e) => {
 addEventListener('keyup', (e) => keys.delete(e.code));
 addEventListener('blur', () => keys.clear());
 let goal = null;
+
+// Space: in live mode MotionBricks generates the punch: the app builds two poses facing the steering
+// direction, the wind-up (fist pulled back) and the end of the strike (hips dropped, arm out), and
+// the engine generates the motion through them, moving on to the strike just before the wind-up ends.
+// To make the strike snappy: its target is a pose in motion (reaching full extension and already
+// snapping back), so the fist arrives moving instead of easing into a still pose; and the motion
+// MotionBricks generates into it is played faster (PUNCH_RATES), since the model keeps to the
+// speeds of the motion it learned. Wind-up and hold play as generated.
+const PUNCH_EARLY = [6, 4];
+const STRIKE_AT = [1, 0.94, 0.86, 0.78]; // fraction of the way from wind-up to strike, per target frame
+const PUNCH_RATES = [1, 1.8];
+function throwPunch() {
+  if (!live) { punch?.trigger(); return; }
+  const [windup, strike] = makePunchPoses(fig, heading ?? live.control.dir);
+  live.action([windup, strikeInMotion(windup, strike, STRIKE_AT)], PUNCH_EARLY, 1, PUNCH_RATES);
+}
 const goalMarker = new THREE.Mesh(new THREE.RingGeometry(0.16, 0.22, 32), new THREE.MeshBasicMaterial({ color: 0xe0592a, side: THREE.DoubleSide }));
 goalMarker.rotation.x = -Math.PI / 2;
 goalMarker.visible = false;
@@ -304,8 +325,9 @@ function tick() {
   hipsPos(prevPelvis);
   if (live) {
     steer();
-    live.advance(DT * state.speed);
+    const posed = live.advance(DT * state.speed);
     liveTime += DT * state.speed;
+    punch.apply(DT * state.speed, posed);
     stepCloth();
     return;
   }
@@ -325,6 +347,7 @@ function tick() {
     frame = loop.a + (frame - loop.b);
   }
   fig.setPose(bvh, frame, rootOffset);
+  punch.apply(DT * state.speed);
   stepCloth();
 }
 
@@ -391,4 +414,7 @@ function setView(name) {
   camera.position.y += u;
   controls.update();
 }
-window.__debug = { get fig() { return fig; }, get live() { return live; }, setView, state, get skirt() { return skirt; }, get cape() { return cape; }, get loop() { return loop; } };
+window.__debug = { get fig() { return fig; }, get live() { return live; }, setView, state, get skirt() { return skirt; }, get cape() { return cape; }, get loop() { return loop; }, get punch() { return punch; },
+  // pose the figure in the punch end pose and pause (for checking it)
+  punchTuning: { early: PUNCH_EARLY, at: STRIKE_AT, rates: PUNCH_RATES }, // arrays: change their contents to try values
+  previewPunch(which = 'strike') { state.paused = true; previewPunchPose(fig, live?.control.dir ?? [0, 1], which); } };

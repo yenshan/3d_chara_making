@@ -62,7 +62,7 @@ ipcMain.handle('engine:start', async (e) => {
   catch (err) { return { ok: false, error: String(err.message || err) }; }
 });
 ipcMain.on('engine:send', (e, line) => {
-  if (!fromApp(e) || !engine || typeof line !== 'string' || line.length > 4096) return;
+  if (!fromApp(e) || !engine || typeof line !== 'string' || line.length > 16384) return;
   engine.proc.stdin.write(line.replace(/\n/g, ' ') + '\n');
 });
 app.on('will-quit', () => { if (engine) engine.proc.kill(); });
