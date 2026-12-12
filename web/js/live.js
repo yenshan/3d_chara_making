@@ -166,16 +166,15 @@ export class LiveMotion {
     this.phase += dt * this.fps * rate * (1 - rest);
     while (this.phase >= 1 && this.queue.length > 2) { this.queue.shift(); this.phase -= 1; }
     if (this.phase > 1) { this.phase = 1; this.starved++; } // waiting for the engine: hold the last frame
-    this.pose();
-    if (this.queue[0].walkRate) this.walk.apply(this.fig, dt);
-    else if (this.walk.started) this.walk.reset();
+    this.pose(dt);
     this.request();
     return true;
   }
 
-  pose() {
+  pose(dt = 0) {
     if (!this.ready()) return;
     this.fig.setFrames(this.queue[0], this.queue[1], this.phase);
+    this.walk.apply(this.fig, dt, !!this.queue[0].walkRate);
     if (!this.breathWeight) return;
     // Local Z bends the SOMA spine. Counter-rotate the neck to steady the gaze.
     const cycle = this.breathTime * 2 * Math.PI / 4.4;

@@ -37,11 +37,33 @@ export class WalkMotion {
   }
 
   reset() {
+    this.neckBlend = 0;
     this.started = false;
     this.swing = [0,0];
   }
 
-  apply(fig, dt) {
+  // Neutral_walk_forward_002 leans right by ~6.7 degrees at the neck
+  // and ~5.8 at the head. Remove only this constant offset in shoulder
+  // space, leaving the original step-to-step sway, pitch and turns intact.
+  alignNeck(fig, dt, walking) {
+    this.neckBlend = THREE.MathUtils.clamp(this.neckBlend + (walking ? dt / 0.65 : -dt / 0.4), 0, 1);
+    if (!this.neckBlend) return;
+    const weight = THREE.MathUtils.smoothstep(this.neckBlend, 0, 1);
+    const across = fig.world('LeftArm').sub(fig.world('RightArm'));
+    const forward = new THREE.Vector3(-across.z, 0, across.x).normalize();
+    const correction = new THREE.Quaternion();
+    const angle = THREE.MathUtils.degToRad(weight);
+    rotateWorld(fig.bones.Neck1, correction.setFromAxisAngle(forward, -6.7 * angle));
+    rotateWorld(fig.bones.Head, correction.setFromAxisAngle(forward, 0.9 * angle));
+  }
+
+  apply(fig, dt, walking = true) {
+    this.alignNeck(fig, dt, walking);
+    if (!walking) {
+      this.started = false;
+      this.swing.fill(0);
+      return;
+    }
     if (dt <= 0) return;
     const { fwd, lat } = fig.bodyFrame();
     const bones = fig.bones;

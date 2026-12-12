@@ -1,7 +1,7 @@
 // Headless checks (no browser): 77-joint playback matches the BVH, feet touch the ground,
 // and the cloth stays stable while walking.  Run: npm test
 import { approach, startClimb, clearBox } from '../web/js/box.js';
-import { soleHeight } from '../web/js/walk.js';
+import { WalkMotion, soleHeight } from '../web/js/walk.js';
 import { LiveMotion } from '../web/js/live.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,6 +43,23 @@ for (const file of ['mb_walk_straight.bvh', 'mb_walk_path.bvh', 'mb_jog_straight
   console.log(`  info finger (index tip rel. wrist) changes by ${(a.distanceTo(b) * 1000).toFixed(1)} mm over the take`);
   const { fwd } = fig.bodyFrame();
   console.log(`  info body forward at end ${fwd.toArray().map((x) => x.toFixed(2)).join(', ')}`);
+}
+
+// Positive angles lean to the character's right. Measure in shoulder
+// space so this works for both +Z and +X travel.
+function neckAngles(fig) {
+  const side = fig.world('LeftArm').sub(fig.world('RightArm')).setY(0).normalize();
+  const neck = fig.world('Head').sub(fig.world('Neck1'));
+  return [Math.atan2(-neck.dot(side),neck.y), Math.asin(fig.bones.Head.matrixWorld.elements[9])]
+    .map(THREE.MathUtils.radToDeg);
+}
+function checkSway(label, samples) {
+  for (const [index, part] of ['neck','head'].entries()) {
+    const angles = samples.map(pair => pair[index]);
+    const mean = angles.reduce((a,b) => a+b,0)/angles.length;
+    const range = Math.max(...angles)-Math.min(...angles);
+    check(Math.abs(mean)<1.5 && range>2, `${label} ${part}: mean ${mean.toFixed(2)}°, sway ${range.toFixed(2)}°`);
+  }
 }
 
 // ---- cloth on the straight walk (same loop as the app)
@@ -101,6 +118,24 @@ check(heads > 6.2 && heads < 7, `body proportion: ${heads.toFixed(2)} heads tall
 const neck = fig.world('Neck1');
 const neckRatio = visualHead.getWorldPosition(local).distanceTo(neck) / fig.world('Head').distanceTo(neck);
 check(neckRatio > 0.6 && neckRatio < 0.85, `visual neck length ${Math.round(neckRatio*100)}% of motion skeleton`);
+const walk = new WalkMotion(), recordedAngles = [];
+for (let i=60; i<300; i++) {
+  fig.setPose(bvh,i,null);
+  walk.apply(fig,bvh.frameTime);
+  if (i>=90) recordedAngles.push(neckAngles(fig));
+}
+checkSway('recorded',recordedAngles);
+// Hold the input pose fixed to isolate the transition from the motion.
+let prior = neckAngles(fig)[0], maxChange = 0;
+for (let i=0; i<60; i++) {
+  fig.setPose(bvh,299,null);
+  walk.apply(fig,1/60,false);
+  const lean = neckAngles(fig)[0];
+  maxChange = Math.max(maxChange,Math.abs(lean-prior));
+  prior = lean;
+}
+fig.setPose(bvh,299,null);
+check(maxChange < 0.5 && Math.abs(neckAngles(fig)[0]-prior)<0.001, 'neck offset fades out smoothly at stop');
 const loop = findLoop(bvh);
 let frame = loop.a;
 fig.setPose(bvh, frame, null);
@@ -253,15 +288,18 @@ if (!fs.existsSync(ENGINE)) {
   check(fig.world('Hips').x - start.x > 0.6, 'walk resumes from idle');
   // Measure the rendered soles as each swinging ankle passes the hips.
   const midSwing = [[],[]], previous = [0,0];
+  const liveAngles = [];
   const walkStart = fig.world('Hips').x;
   for (let i=0; i<360; i++) {
     await tickLive();
+    liveAngles.push(neckAngles(fig));
     for (const [side,name] of ['LeftFoot','RightFoot'].entries()) {
       const offset = fig.world(name).x - fig.world('Hips').x;
       if (previous[side]<0 && offset>=0) midSwing[side].push(soleHeight(fig.bones[name],side));
       previous[side] = offset;
     }
   }
+  checkSway('live',liveAngles);
   const pace = (fig.world('Hips').x-walkStart)/6;
   const cadence = midSwing.flat().length*10;
   console.log('  mid-swing sole heights (mm)',midSwing.map(list => list.map(h=>Math.round(h*1000)).join(', ')));
