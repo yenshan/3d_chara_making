@@ -45,6 +45,7 @@ export class LiveMotion {
   }
 
   reset() {
+    this.actionName = null;
     this.queue.length = 0;
     this.phase = 0;
     this.pending = false;
@@ -57,7 +58,7 @@ export class LiveMotion {
 
   onLine(line) {
     const m = JSON.parse(line);
-    if (m.type === 'error') { console.error('[engine]', m.message); this.pending = false; return; }
+    if (m.type === 'error') { console.error('[engine]', m.message); this.actionName = null; this.pending = false; return; }
     if (m.type !== 'frames') return;
     this.pending = false;
     if (m.frame !== this.expect) return; // from before a reset
@@ -106,7 +107,9 @@ export class LiveMotion {
    * early[i]: frames before reaching target i to move on to the next;
    * rates[i]: playback rate of the motion into target i (1 = as generated, 2 = twice as fast).
    */
-  action(targets, early = [], hold = 1, rates = []) {
+  action(targets, early = [], hold = 1, rates = [], name = 'punch') {
+    this.actionName = name;
+    this.actionStarted = false;
     this.rates = rates;
     const J = this.map.length;
     const toEngine = (frame) => {
@@ -131,6 +134,9 @@ export class LiveMotion {
     if (!this.ready()) { this.starved++; return false; }
     // frames generated toward an action target may play faster (a strike: see action())
     const tag = this.queue[0].tag;
+    // Wait for the tagged frames to actually play, including the lookahead queue.
+    if (tag) this.actionStarted = true;
+    else if (this.actionStarted) this.actionName = null;
     const rate = tag > 0 && tag <= this.rates.length ? this.rates[tag - 1] : 1;
     this.phase += dt * this.fps * rate;
     while (this.phase >= 1 && this.queue.length > 2) { this.queue.shift(); this.phase -= 1; }

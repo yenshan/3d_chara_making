@@ -5,6 +5,7 @@ import { parseBVH, findLoop } from './bvh.js';
 import { buildStickFigure, SOMA } from './stickman.js';
 import { makeSkirt, makeCape } from './cloth.js';
 import { LiveMotion, liveAvailable } from './live.js';
+import { makeBox, approach, startClimb, clearBox } from './box.js';
 import { Punch } from './punch.js';
 import { makePunchPoses, strikeInMotion, previewPunchPose } from './punchpose.js';
 
@@ -51,6 +52,9 @@ scene.add(ground);
 const grid = new THREE.GridHelper(40, 40, 0x666666, 0x888888);
 grid.position.y = 0.001;
 scene.add(grid);
+const box = makeBox();
+box.visible = false;
+scene.add(box);
 
 // ---------------------------------------------------------------- state
 const params = new URLSearchParams(location.search);
@@ -149,6 +153,7 @@ async function loadMotion(name) {
     scene.add(fig.mesh);
     partsInfo.textContent = `関節 ${fig.list.length} / パーツ ${Object.keys(fig.parts).length}`;
   }
+  box.visible = !!m.live;
   controlsPanel.show(!!m.live);
   if (m.live) {
     try {
@@ -167,10 +172,11 @@ async function loadMotion(name) {
       return;
     }
     goal = null;
+    heading = null;
     liveTime = 0;
     loop = null;
     rootOffset = new THREE.Vector3();
-    info.textContent = '↑: 前進  ↓: 振り返る  ←/→: 左/右を向く  Space: パンチ  WASD: 移動（カメラ基準）  Shift: 走る/歩く  クリック: そこへ歩く';
+    info.textContent = '↑: 前進（箱は自動で乗り越え）  ↓: 振り返る  ←/→: 左/右を向く  Space: パンチ  WASD: 移動（カメラ基準）  Shift: 走る/歩く  クリック: そこへ歩く';
     restarting = false;
     buildGarments();
     return;
@@ -259,6 +265,7 @@ const STRIKE_AT = [1, 0.94, 0.86, 0.78]; // fraction of the way from wind-up to 
 const PUNCH_RATES = [1, 1.8];
 function throwPunch() {
   if (!live) { punch?.trigger(); return; }
+  if (live.actionName === 'climb') return;
   const [windup, strike] = makePunchPoses(fig, heading ?? live.control.dir);
   live.action([windup, strikeInMotion(windup, strike, STRIKE_AT)], PUNCH_EARLY, 1, PUNCH_RATES);
 }
@@ -325,7 +332,13 @@ function tick() {
   hipsPos(prevPelvis);
   if (live) {
     steer();
+    const crossing = !live.actionName && approach(prevPelvis, live.control);
+    if (crossing) {
+      startClimb(live, crossing);
+      if (goal && goal.clone().sub(crossing.origin).dot(crossing.forward) < 1.1) goal = null;
+    }
     const posed = live.advance(DT * state.speed);
+    if (posed && live.actionName === 'climb') clearBox(fig);
     liveTime += DT * state.speed;
     punch.apply(DT * state.speed, posed);
     stepCloth();

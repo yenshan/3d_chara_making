@@ -1,5 +1,7 @@
 // Headless checks (no browser): 77-joint playback matches the BVH, feet touch the ground,
 // and the cloth stays stable while walking.  Run: npm test
+import { approach, startClimb, clearBox } from '../web/js/box.js';
+import { LiveMotion } from '../web/js/live.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -133,6 +135,37 @@ if (!fs.existsSync(ENGINE)) {
     }
     moved.push({ gait, dir, d: last.clone().sub(first).setY(0) });
   }
+  send({ cmd: 'reset' });
+  const control = { gait: 'walk', dir: [0, 1], speed: 1.3 };
+  send({ cmd: 'control', ...control });
+  const live = new LiveMotion(fig);
+  live.map = ready.joints.map(n => index.get(n));
+  globalThis.window = { engine: { send } };
+  let crossings = 0, peak = 0, landed = false, clearance = Infinity;
+  const tags = new Set();
+  live.request();
+  for (let i = 0; i < 360; i++) {
+    if (live.pending) live.onLine(JSON.stringify(await next()));
+    const path = i && !live.actionName && approach(fig.world(SOMA.hips), control);
+    if (path) {
+      startClimb(live, path);
+      crossings++;
+    }
+    live.advance(1 / 60);
+    if (live.actionName === 'climb') clearBox(fig);
+    tags.add(live.queue[0].tag);
+    const hips = fig.world(SOMA.hips);
+    peak = Math.max(peak, hips.y);
+    for (const side of ['Left', 'Right']) {
+      for (const bone of ['ToeEnd', 'ToeBase', 'Foot']) {
+        const foot = fig.world(side + bone);
+        if (Math.abs(foot.x) < 0.48 && Math.abs(foot.z - 3) < 0.48) clearance = Math.min(clearance, foot.y);
+      }
+    }
+    if (!live.actionName && hips.z > 3.6 && hips.y < 1.1) landed = true;
+  }
+  delete globalThis.window;
+  check(crossings === 1 && Number.isFinite(clearance) && tags.size === 5 && peak > 1.45 && clearance >= 0.89 && landed, `climb and resume walking (peak ${peak.toFixed(2)}, lowest foot over box ${clearance.toFixed(2)})`);
   proc.kill();
   check(finite, 'all generated frames finite');
   const [w1, w2, jog, stop] = moved;
