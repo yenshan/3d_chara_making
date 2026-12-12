@@ -166,7 +166,7 @@ async function loadMotion(name) {
     liveTime = 0;
     loop = null;
     rootOffset = new THREE.Vector3();
-    info.textContent = 'WASD/矢印: 移動（カメラ基準）  Shift: 走る/歩く  クリック: そこへ歩く';
+    info.textContent = '↑: 前進  ↓: 振り返る  ←/→: 左/右を向く  WASD: 移動（カメラ基準）  Shift: 走る/歩く  クリック: そこへ歩く';
     restarting = false;
     buildGarments();
     return;
@@ -223,9 +223,21 @@ liveFolder.add(state, 'jogSpeed', 1.8, 3.4, 0.05).name('走る速さ m/s');
 const controlsPanel = { show: (v) => liveFolder.show(v) };
 
 // ---------------------------------------------------------------- steering (live mode)
-// Keys move relative to the camera; a click on the ground sets a goal to walk to.
+// Arrow keys steer relative to the character: up walks forward, down turns around, left/right turn 90°.
+// WASD moves relative to the camera; a click on the ground sets a goal to walk to.
 const keys = new Set();
-addEventListener('keydown', (e) => { if (!e.target.closest?.('.lil-gui')) keys.add(e.code); });
+let heading = null; // arrow-key facing [x, z]; null while WASD / click steering is in charge
+const TURNS = { ArrowLeft: 1, ArrowDown: 2, ArrowRight: 3 }; // quarter turns to the left
+addEventListener('keydown', (e) => {
+  if (e.target.closest?.('.lil-gui')) return;
+  keys.add(e.code);
+  if (!live || !e.code.startsWith('Arrow')) return;
+  e.preventDefault();
+  if (!heading) { const f = fig.bodyFrame().fwd; heading = [f.x, f.z]; }
+  goal = null;
+  if (e.repeat || !TURNS[e.code]) return;
+  for (let i = 0; i < TURNS[e.code]; i++) heading = [heading[1], -heading[0]]; // left of [x, z] is [z, -x]
+});
 addEventListener('keyup', (e) => keys.delete(e.code));
 addEventListener('blur', () => keys.clear());
 let goal = null;
@@ -241,7 +253,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (!live || !downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
   raycaster.setFromCamera(new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1), camera);
   const hit = raycaster.ray.intersectPlane(groundPlane, new THREE.Vector3());
-  if (hit) goal = hit;
+  if (hit) { goal = hit; heading = null; }
 });
 // ?demo=1: a scripted route (for screenshots / checks without input)
 const DEMO = params.has('demo') ? [[0, 3, 0, 'walk'], [3, 6, 90, 'walk'], [6, 10, 90, 'jog'], [10, 13, 210, 'walk'], [13, 99, 210, 'stop']] : null;
@@ -251,13 +263,14 @@ function steer() {
   let x = 0, z = 0;
   camera.getWorldDirection(camFwd).setY(0).normalize();
   const k = (...c) => c.some((n) => keys.has(n));
-  if (k('KeyW', 'ArrowUp')) { x += camFwd.x; z += camFwd.z; }
-  if (k('KeyS', 'ArrowDown')) { x -= camFwd.x; z -= camFwd.z; }
-  if (k('KeyD', 'ArrowRight')) { x -= camFwd.z; z += camFwd.x; }
-  if (k('KeyA', 'ArrowLeft')) { x += camFwd.z; z -= camFwd.x; }
+  if (k('KeyW')) { x += camFwd.x; z += camFwd.z; }
+  if (k('KeyS')) { x -= camFwd.x; z -= camFwd.z; }
+  if (k('KeyD')) { x -= camFwd.z; z += camFwd.x; }
+  if (k('KeyA')) { x += camFwd.z; z -= camFwd.x; }
   const run = state.run !== k('ShiftLeft', 'ShiftRight');
   let dir = null, gait = 'stop';
-  if (Math.hypot(x, z) > 1e-3) { dir = [x, z]; gait = run ? 'jog' : 'walk'; goal = null; }
+  if (Math.hypot(x, z) > 1e-3) { dir = [x, z]; gait = run ? 'jog' : 'walk'; goal = null; heading = null; }
+  else if (heading) { dir = heading; gait = k('ArrowUp') ? (run ? 'jog' : 'walk') : 'stop'; } // stop + dir turns in place
   else if (goal) {
     const p = hipsPos();
     const dx = goal.x - p.x, dz = goal.z - p.z, dist = Math.hypot(dx, dz);
@@ -283,6 +296,8 @@ const wind = new THREE.Vector3();
 const prevPelvis = new THREE.Vector3();
 const fwd = new THREE.Vector3();
 let fpsT = 0, fpsN = 0;
+let frames = 0, framesT = performance.now();
+const fpsEl = document.getElementById('fps');
 
 function tick() {
   if (state.paused || restarting) return;
@@ -347,6 +362,12 @@ renderer.setAnimationLoop(() => {
   drawColliders();
   controls.update();
   renderer.render(scene, camera);
+  frames++;
+  const now = performance.now();
+  if (now - framesT >= 500) {
+    fpsEl.textContent = `${((frames * 1000) / (now - framesT)).toFixed(1)} fps`;
+    frames = 0; framesT = now;
+  }
   if (fpsN >= 60) {
     document.getElementById('perf').textContent = `cloth: ${(fpsT / fpsN).toFixed(1)} ms/frame` + (live ? ` | ${live.stats()}` : '');
     fpsT = 0; fpsN = 0;
