@@ -198,7 +198,7 @@ async function loadMotion(name) {
     liveTime = 0;
     loop = null;
     rootOffset = new THREE.Vector3();
-    info.textContent = '↑: 前進（箱は自動で乗り越え）  ↓: 振り返る  ←/→: 左/右を向く  Space: パンチ  WASD: 移動（カメラ基準）  Shift: 走る/歩く  クリック: そこへ歩く';
+    info.textContent = '↑: 前進（箱は自動で乗り越え）  ↓: 振り返る  ←/→: 左右に30度ずつ旋回  Space: パンチ  WASD: 移動（カメラ基準）  Shift: 走る/歩く  クリック: そこへ歩く';
     restarting = false;
     buildGarments();
     return;
@@ -267,11 +267,11 @@ liveFolder.add(state, 'jogSpeed', 1.8, 3.4, 0.05).name('走る速さ m/s');
 const controlsPanel = { show: (v) => liveFolder.show(v) };
 
 // ---------------------------------------------------------------- steering (live mode)
-// Arrow keys steer relative to the character: up walks forward, down turns around, left/right turn 90°.
+// Arrow keys steer relative to the character: up walks forward, down turns around, left/right turn 30°.
 // WASD moves relative to the camera; a click on the ground sets a goal to walk to.
 const keys = new Set();
 let heading = null; // arrow-key facing [x, z]; null while WASD / click steering is in charge
-const TURNS = { ArrowLeft: 1, ArrowDown: 2, ArrowRight: 3 }; // quarter turns to the left
+const TURN_DEGREES = { ArrowLeft: 30, ArrowDown: 180, ArrowRight: -30 };
 addEventListener('keydown', (e) => {
   if (e.target.closest?.('.lil-gui, dialog')) return;
   if (e.code === 'KeyM' && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -284,8 +284,11 @@ addEventListener('keydown', (e) => {
   e.preventDefault();
   if (!heading) { const f = fig.bodyFrame().fwd; heading = [f.x, f.z]; }
   goal = null;
-  if (e.repeat || !TURNS[e.code]) return;
-  for (let i = 0; i < TURNS[e.code]; i++) heading = [heading[1], -heading[0]]; // left of [x, z] is [z, -x]
+  if (e.repeat || !TURN_DEGREES[e.code]) return;
+  const angle = THREE.MathUtils.degToRad(TURN_DEGREES[e.code]);
+  const [x, z] = heading;
+  const c = Math.cos(angle), s = Math.sin(angle);
+  heading = [x * c + z * s, z * c - x * s];
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
 addEventListener('blur', () => keys.clear());
