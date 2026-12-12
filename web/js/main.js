@@ -1,3 +1,4 @@
+import { ArrowTurns } from './turn.js';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
@@ -195,11 +196,12 @@ async function loadMotion(name) {
       return;
     }
     goal = null;
+    turns.release();
     heading = DEMO ? null : [0, 1];
     liveTime = 0;
     loop = null;
     rootOffset = new THREE.Vector3();
-    info.textContent = '↑: 前進（30・75・90cmの箱を自動で乗り越え）  ↓: 振り返る  ←/→: 左右に30度ずつ旋回  Space: パンチ  WASD: 移動（カメラ基準）  Shift: 走る/歩く  クリック: そこへ歩く';
+    info.textContent = '↑: 前進（30・75・90cmの箱を自動で乗り越え）  ↓: 振り返る  ←/→: 30度旋回（長押しで連続）  Space: パンチ  WASD: 移動（カメラ基準）  Shift: 走る/歩く  クリック: そこへ歩く';
     if (!live.vaults) info.textContent = '箱のデータがありません。./start.sh --build-engine で更新してください。';
     restarting = false;
     buildGarments();
@@ -273,7 +275,7 @@ const controlsPanel = { show: (v) => liveFolder.show(v) };
 // WASD moves relative to the camera; a click on the ground sets a goal to walk to.
 const keys = new Set();
 let heading = null; // arrow-key facing [x, z]; null while WASD / click steering is in charge
-const TURN_DEGREES = { ArrowLeft: 30, ArrowDown: 180, ArrowRight: -30 };
+const turns = new ArrowTurns();
 addEventListener('keydown', (e) => {
   if (e.target.closest?.('.lil-gui, dialog')) return;
   if (e.code === 'KeyM' && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -286,14 +288,10 @@ addEventListener('keydown', (e) => {
   e.preventDefault();
   if (!heading) { const f = fig.bodyFrame().fwd; heading = [f.x, f.z]; }
   goal = null;
-  if (e.repeat || !TURN_DEGREES[e.code]) return;
-  const angle = THREE.MathUtils.degToRad(TURN_DEGREES[e.code]);
-  const [x, z] = heading;
-  const c = Math.cos(angle), s = Math.sin(angle);
-  heading = [x * c + z * s, z * c - x * s];
+  if (!e.repeat) heading = turns.press(e.code, heading);
 });
-addEventListener('keyup', (e) => keys.delete(e.code));
-addEventListener('blur', () => keys.clear());
+addEventListener('keyup', (e) => { keys.delete(e.code); turns.release(e.code); });
+addEventListener('blur', () => { keys.clear(); turns.release(); });
 let goal = null;
 
 // Space: in live mode MotionBricks generates the punch: the app builds two poses facing the steering
@@ -375,6 +373,7 @@ function tick() {
   if (state.paused || restarting) return;
   hipsPos(prevPelvis);
   if (live) {
+    if (!live.actionName) heading = turns.advance(heading, DT * state.speed);
     steer();
     const crossing = live.vaults && !live.actionName && approach(prevPelvis, live.control, goal);
     if (crossing) {

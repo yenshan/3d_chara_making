@@ -1,3 +1,4 @@
+import { ArrowTurns } from '../web/js/turn.js';
 // Headless checks (no browser): 77-joint playback matches the BVH, feet touch the ground,
 // and the cloth stays stable while walking.  Run: npm test
 import { boxes, approach, startClimb } from '../web/js/box.js';
@@ -312,6 +313,31 @@ if (!fs.existsSync(ENGINE)) {
   console.log('  idle drift mm', tracked.map((n,i) => n+' '+drift[i].toFixed(2)).join(', '));
   check(drift.slice(0,3).every(d => d < 0.1), 'hips and feet stay planted during idle');
   check(drift[3] > 0.5 && drift[3] < 10 && headStep < 0.3, `gentle breathing (peak head step ${headStep.toFixed(3)} mm)`);
+  const turns = new ArrowTurns();
+  const initial = fig.bodyFrame().fwd;
+  const origin = fig.world('Hips');
+  let heading = [0, 1];
+  for (const [key, count, expected] of [['ArrowLeft', 1, 30], ['ArrowRight', 3, -60], ['ArrowLeft', 2, 0]]) {
+    heading = turns.press(key, heading);
+    const peaks = [0, 0];
+    let floating = 0;
+    const before = ['LeftFoot','RightFoot'].map((n,i) => soleHeight(fig.bones[n],i));
+    for (let i = 0; i < 36 * count + 100; i++) {
+      if (i === 36 * (count-1) + 5) turns.release(key);
+      heading = turns.advance(heading, 1/60);
+      live.steer(heading, 'stop', 0);
+      await tickLive();
+      const lifts = ['LeftFoot','RightFoot'].map((n,j) => soleHeight(fig.bones[n],j)-before[j]);
+      lifts.forEach((v,j) => peaks[j] = Math.max(peaks[j],v));
+      floating = Math.max(floating,Math.min(...lifts));
+    }
+    const facing = fig.bodyFrame().fwd;
+    const angle = Math.atan2(initial.z*facing.x-initial.x*facing.z, initial.dot(facing))*180/Math.PI;
+    console.log('  turn', key, count, 'facing', angle.toFixed(2), 'degrees');
+    check(Math.abs(angle - expected) < 3, key+' tap/hold angle and release');
+    check(peaks.every(h => h > 0.035) && floating < 0.015, key+' lifts both feet in succession');
+    check(origin.distanceTo(fig.world('Hips')) < 0.025, 'turn stays in place');
+  }
   live.steer([1,0], 'stop', 0);
   for (let i = 0; i < 120; i++) await tickLive();
   check(fig.bodyFrame().fwd.x > 0.75, 'idle releases for a standing turn');
@@ -339,6 +365,12 @@ if (!fs.existsSync(ENGINE)) {
   check(midSwing.every(list => list.length >= 5 && Math.min(...list)>0.014), 'both boots clear the floor in mid-swing');
   check(cadence >= 100 && cadence <= 135 && pace>1.1 && pace<1.45,
     `relaxed walk: ${cadence} steps/min at ${pace.toFixed(2)} m/s`);
+  live.steer([1,0], 'stop', 0);
+  for (let i = 0; i < 9; i++) await tickLive();
+  live.steer([Math.cos(Math.PI / 6), 0.5], 'stop', 0);
+  for (let i = 0; i < 120; i++) await tickLive();
+  const soles = ['LeftFoot','RightFoot'].map((n,i) => soleHeight(fig.bones[n],i));
+  check(soles.every(h => Math.abs(h) < 0.03), 'both feet land when turning during a stop');
   delete globalThis.window;
   proc.kill();
   check(finite, 'all generated frames finite');

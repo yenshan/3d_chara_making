@@ -29,6 +29,7 @@
 //! Logs go to stderr.
 
 mod vault;
+mod turn;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
@@ -158,6 +159,7 @@ struct Engine {
     vaults: Option<vault::Vaults>,
     ik: TargetPoseIkCorrector,
     crossing: Option<vault::Crossing>,
+    turn: Option<turn::Turn>,
     frame: u64,
     /// what the playing motion was generated toward (see "tags" in the frames reply)
     tag: u8,
@@ -180,6 +182,7 @@ impl Engine {
             pose: skeleton.reference_local_transforms().to_vec(),
             vaults: vault::Vaults::load(&skeleton).map_err(|e| eprintln!("vaults disabled: {e:#}")).ok(),
             crossing: None,
+            turn: None,
             ik: TargetPoseIkCorrector::new(&skeleton, create_soma_target_pose_ik_rig(&skeleton)?)?,
             skeleton,
             walk,
@@ -226,6 +229,7 @@ impl Engine {
         self.speed = 0.0;
         self.generated = None;
         self.action = None;
+        self.turn = None;
         self.crossing = None;
         self.ik.clear_pins();
         self.tag = 0;
@@ -377,6 +381,9 @@ impl Engine {
 
     /// Generate when nothing is playing, the steering changed, or the transition point is near.
     fn maybe_generate(&mut self, dt: f32) -> Result<Option<f64>> {
+        if self.action.is_some() || self.gait != Gait::Stop {
+            self.turn = None;
+        }
         if let Some(r) = self.maybe_generate_action(dt)? {
             return Ok(r);
         }
@@ -389,6 +396,17 @@ impl Engine {
                     || (s - speed).abs() > SPEED_THRESHOLD
             }
         };
+        if let Some(turn) = &self.turn {
+            // Finish both footfalls before accepting another standing turn.
+            if !turn.done() || !changed { return Ok(None); }
+            self.turn = None;
+        }
+        if let (Gait::Stop, Some((from, Gait::Stop, _))) = (self.gait, self.generated) {
+            let angle = from.cross(self.dir).z().atan2(from.dot(self.dir));
+            if (15.0..=65.0).contains(&angle.to_degrees().abs()) {
+                self.turn = turn::Turn::new(&self.skeleton, &self.pose, from, angle)?;
+            }
+        }
         if !changed && self.player.time_to_transition() > dt as f64 {
             return Ok(None);
         }
@@ -420,7 +438,12 @@ impl Engine {
             if let Some(ms) = self.maybe_generate(dt)? {
                 gens.push(ms);
             }
-            self.player.sample_into(dt, &mut self.pose)?;
+            if !self.turn.as_ref().is_some_and(turn::Turn::done) {
+                self.player.sample_into(dt, &mut self.pose)?;
+                if let Some(turn) = &mut self.turn {
+                    turn.apply(&self.skeleton, &mut self.pose);
+                }
+            }
             // Same order as Scene Preview: sample, ease in IK, record the corrected pose.
             let vault = self.crossing.as_ref().filter(|c| c.height >= 0.5);
             if let Some(crossing) = vault { crossing.guide(&mut self.pose); }
