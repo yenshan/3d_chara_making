@@ -1,9 +1,10 @@
 # 歩行（MotionBricks）＋布シミュ 試作（three.js）
 
 ## 起動
+初回の `./start.sh` は、npm パッケージ、MotionBricks MLX 本体（`third_party/`）、重みとクリップ（約0.8GB）、Rust（rustup があれば）を自動で準備し、エンジンをビルドする。Xcode は事前にインストールしておく。2回目以降は、そろっているものを飛ばす。エンジンの準備に失敗しても、リアルタイム生成以外は使える。
 ```
-./start.sh                 # Electron アプリとして起動（初回は自動で npm install）
-./start.sh --build-engine  # リアルタイム生成エンジン（Rust）をビルド（下記の MotionBricks 準備の後、初回は約5分）
+./start.sh                 # Electron アプリとして起動（足りない環境は自動で準備。揃っていれば飛ばす）
+./start.sh --build-engine  # リアルタイム生成エンジン（Rust）の環境を準備してビルド（初回は約5分）
 ./start.sh --web           # ブラウザで開く（http://127.0.0.1:8765/。リアルタイム生成は使えない）
 npm test                   # ブラウザ無しで再生精度・布の安定性・エンジン（ビルド済みなら）を検証
 ```
@@ -41,15 +42,14 @@ CHARA_SCREENSHOT=/tmp/shot.png CHARA_VIEWS=front,side,back npx electron .
 `CHARA_DEMO=vault ./start.sh` で3つの箱に向かって自動で直進する。
 
 ## MotionBricks（NVIDIAのモーション生成AI）でモーションを作る
-MLX版（Apple Silicon用）を `third_party/` に入れて使う。初回のみ:
+MLX版（Apple Silicon用）を `third_party/` に入れて使う（`./start.sh` が取得する）。BVH を事前生成する場合だけ、Python 環境も用意する:
 ```
-git clone --depth 1 https://github.com/natchster/motionbricks-mlx.git third_party/motionbricks-mlx
 cd third_party/motionbricks-mlx
 uv sync --package motionbricks-mlx
 uv run --package motionbricks-mlx motionbricks-mlx download --model soma --clips   # 重み約0.8GB
 cd ../..
 ```
-（リアルタイム生成だけなら Python は不要: `third_party/motionbricks-mlx/model-rs/scripts/download_weights.sh soma` と `... clips` でも重みとクリップを取得できる。エンジンのビルドには Rust 1.88 以上と Xcode が必要）
+（リアルタイム生成だけなら Python は不要。エンジンのビルドには Rust 1.88 以上と Xcode が必要）
 
 あらかじめ決めたシナリオを BVH として生成する場合（`web/data/mb_*.bvh` に書き出し。M1で1回の生成あたり約26ms）:
 ```
