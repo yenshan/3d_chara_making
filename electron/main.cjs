@@ -24,17 +24,18 @@ function serve(req) {
 }
 
 // ---------------------------------------------------------------- motion engine
-// engine/ (Rust, NVIDIA MotionBricks on Metal) runs as a child process speaking JSON lines.
-const ENGINE = process.env.CHARA_ENGINE ||
-  path.join(__dirname, '..', 'third_party', 'motionbricks-mlx', 'model-rs', 'target', 'release', 'chara-engine');
+// NVIDIA MotionBricks runs as a child process speaking JSON lines: engine_mlx/ (MLX, Python) by default,
+// engine/ (Rust, Metal) with CHARA_ENGINE_BACKEND=rust (./start.sh --rust). See engine-command.cjs.
+const { engineCommand } = require('./engine-command.cjs');
 let engine = null; // { proc, ready: Promise<string>, owner: webContents }
 
 function startEngine(owner) {
   if (engine) { engine.owner = owner; return engine.ready; }
-  if (!fs.existsSync(ENGINE)) {
-    return Promise.reject(new Error(`エンジンが未ビルドです（./start.sh --build-engine）: ${ENGINE}`));
-  }
-  const proc = spawn(ENGINE, [process.env.CHARA_ENGINE_PRECISION || 'bfloat16'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let command;
+  try { command = engineCommand(); } catch (err) { return Promise.reject(err); }
+  if (command.missing) return Promise.reject(new Error(command.missing));
+  console.log(`[engine] ${command.backend}: ${command.cmd} ${command.args.join(' ')}`);
+  const proc = spawn(command.cmd, command.args, { stdio: ['pipe', 'pipe', 'pipe'] });
   const e = { proc, owner };
   e.ready = new Promise((resolve, reject) => {
     const lines = readline.createInterface({ input: proc.stdout });

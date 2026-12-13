@@ -1,12 +1,13 @@
 # 歩行（MotionBricks）＋布シミュ 試作（three.js）
 
 ## 起動
-初回の `./start.sh` は、npm パッケージ、MotionBricks MLX 本体（`third_party/`）、重みとクリップ（約0.8GB）、Rust（rustup があれば）を自動で準備し、エンジンをビルドする。Xcode は事前にインストールしておく。2回目以降は、そろっているものを飛ばす。エンジンの準備に失敗しても、リアルタイム生成以外は使える。
+初回の `./start.sh` は、npm パッケージ、MotionBricks MLX 本体（`third_party/`）、重みとクリップ（約0.8GB）、MLX 版の Python 環境（`uv sync`。uv は事前にインストールしておく）を自動で準備する。`./start.sh --rust` は Python 環境の代わりに Rust（rustup があれば）を準備してエンジンをビルドする（Xcode は事前にインストールしておく）。2回目以降は、そろっているものを飛ばす。エンジンの準備に失敗しても、リアルタイム生成以外は使える。
 ```
-./start.sh                 # Electron アプリとして起動（足りない環境は自動で準備。揃っていれば飛ばす）
-./start.sh --build-engine  # リアルタイム生成エンジン（Rust）の環境を準備してビルド（初回は約5分）
+./start.sh                 # Electron アプリとして起動。リアルタイム生成は MLX 版（Python）
+./start.sh --rust          # 同上。リアルタイム生成は Rust 版（初回はビルドに約5分）
+./start.sh --build-engine  # Rust 版エンジンの環境を準備して、必ずビルドする
 ./start.sh --web           # ブラウザで開く（http://127.0.0.1:8765/。リアルタイム生成は使えない）
-npm test                   # ブラウザ無しで再生精度・布の安定性・エンジン（ビルド済みなら）を検証
+npm test                   # ブラウザ無しで再生精度・布の安定性・エンジン（MLX 版。CHARA_ENGINE_BACKEND=rust で Rust 版）を検証
 ```
 
 ## キャラの表示
@@ -24,14 +25,14 @@ npm test                   # ブラウザ無しで再生精度・布の安定性
 - 歩く速さ・走る速さはパネルで変更
 
 仕組み: 画面（`web/`）は Electron のプリロード（`electron/preload.cjs`）経由で、Electron が裏で起動する
-生成エンジン `engine/`（Rust、MotionBricks の Metal 実装 `model-rs` を使用。Python 不要）と JSON 行でやり取りする。
+生成エンジンと JSON 行でやり取りする。既定は `engine_mlx/`（Python、MotionBricks の MLX 版を使用）。`--rust` では `engine/`（Rust、Metal 実装の `model-rs` を使用。生成は約2倍速い）。どちらも同じ要求に同じ形式で答える。
 画面は数フレーム先まで先読みして補間再生し、足りなくなる前に次を要求する。
 three.js はローカル（`web/vendor/three` → `node_modules/three`）から読み込むのでオフラインで動く。
 
 ### 箱の乗り越え
 NVIDIA の [Smart Primitives と IK Pins](https://github.com/NVlabs/motionbricks/blob/main/docs/smart_primitive_editor.md#ik-pins) を使う。30cmでは MotionBricks の通常歩行に脚のIKを適用し、片足が地面か天板に残るようにする。走っている場合も段差では歩行に切り替える。75cmと90cmには `jump_0_75m` の片手を使う動作を適用する。アプリ側で箱の高さと奥行きに合わせて目標姿勢と着地点を調整し、生成した姿勢に対して靴底と左手のめり込みを補正する。
 
-`./start.sh --build-engine` は不足している公式サンプルのBVHファイルをダウンロードする（初回はネット接続が必要）。サンプルは[評価用ライセンス](https://github.com/NVlabs/motionbricks/blob/main/assets/motions/LICENSE.txt)に従い、リポジトリには含めない。
+`./start.sh` は不足している公式サンプルのBVHファイルをダウンロードする（初回はネット接続が必要）。サンプルは[評価用ライセンス](https://github.com/NVlabs/motionbricks/blob/main/assets/motions/LICENSE.txt)に従い、リポジトリには含めない。
 
 ### スクリーンショット（動作確認用）
 ```
@@ -42,14 +43,8 @@ CHARA_SCREENSHOT=/tmp/shot.png CHARA_VIEWS=front,side,back npx electron .
 `CHARA_DEMO=vault ./start.sh` で3つの箱に向かって自動で直進する。
 
 ## MotionBricks（NVIDIAのモーション生成AI）でモーションを作る
-MLX版（Apple Silicon用）を `third_party/` に入れて使う（`./start.sh` が取得する）。BVH を事前生成する場合だけ、Python 環境も用意する:
-```
-cd third_party/motionbricks-mlx
-uv sync --package motionbricks-mlx
-uv run --package motionbricks-mlx motionbricks-mlx download --model soma --clips   # 重み約0.8GB
-cd ../..
-```
-（リアルタイム生成だけなら Python は不要。エンジンのビルドには Rust 1.88 以上と Xcode が必要）
+MLX版（Apple Silicon用）を `third_party/` に入れて使う。本体、重み、Python 環境は `./start.sh` が用意する。
+（Rust 版エンジンだけを使う場合は Python は不要。そのビルドには Rust 1.88 以上と Xcode が必要）
 
 あらかじめ決めたシナリオを BVH として生成する場合（`web/data/mb_*.bvh` に書き出し。M1で1回の生成あたり約26ms）:
 ```
@@ -68,7 +63,9 @@ uv run --project third_party/motionbricks-mlx --package motionbricks-mlx python 
 | `web/js/main.js` | シーン・UI・操作（キー・クリック）・ループ |
 | `electron/main.cjs` | Electron本体。`app://` プロトコルで `web/` を配信（サンドボックス有効、外部リンクは既定ブラウザで開く）。生成エンジンを子プロセスとして起動・中継 |
 | `electron/preload.cjs` | 画面に `window.engine`（start / send / onLine）だけを公開する |
-| `engine/` | 生成エンジン（Rust）。操作（向き・歩き/走り/停止・速さ）を受け、SOMA 77関節のフレームを返す |
+| `engine_mlx/` | 生成エンジン（Python、MLX 版 MotionBricks。既定）。操作（向き・歩き/走り/停止・速さ）を受け、SOMA 77関節のフレームを返す |
+| `engine/` | 同じ生成エンジンの Rust 版（`./start.sh --rust`） |
+| `electron/engine-command.cjs` | 起動するエンジンの選択（`CHARA_ENGINE_BACKEND=mlx`/`rust`）。アプリとテストで共通 |
 | `scripts/mb_generate.py` | MotionBricksで移動モーションを生成し、SOMA骨格のBVHに書き出す |
 | `scripts/test_sim.mjs` | ブラウザ無しで77関節の再生精度・接地・布の安定性を検証 (`node scripts/test_sim.mjs`) |
 

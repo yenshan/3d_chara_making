@@ -1,9 +1,10 @@
 #!/bin/bash
 # 歩行＋布シミュ試作を起動する。足りない環境は自動で準備し、揃っているものは飛ばす
-#   ./start.sh                 Electron アプリとして起動（npm パッケージとリアルタイム生成エンジンを準備）
+#   ./start.sh                 Electron アプリとして起動。リアルタイム生成は MLX 版 MotionBricks（engine_mlx/, Python）
+#   ./start.sh --rust          同上。ただしリアルタイム生成は Rust 版エンジン（engine/, Metal）。必要ならビルドする
 #   ./start.sh --web [PORT]    ブラウザで開く（ローカルサーバー、既定ポート 8765。リアルタイム生成は使えない）
-#   ./start.sh --build-engine  リアルタイム生成エンジン（engine/, Rust）の環境を準備してビルドする
-#   ./start.sh --setup-engine  同上。ただしビルド済みで最新ならビルドを飛ばす（通常起動が内部で使う）
+#   ./start.sh --build-engine  Rust 版エンジンの環境を準備して、必ずビルドする
+#   ./start.sh --setup-engine mlx|rust  エンジンの環境だけを準備する（通常起動が内部で使う）
 set -e
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
@@ -12,6 +13,7 @@ MB="third_party/motionbricks-mlx"
 MB_URL="https://github.com/natchster/motionbricks-mlx.git"
 MB_REF="729dc0466f32f16eca78580b136b77875c34e85c"   # 動作確認済みのコミット
 ENGINE_BIN="$MB/model-rs/target/release/chara-engine"
+MB_PY="$MB/.venv/bin/python"
 XCODE_DEV="/Applications/Xcode.app/Contents/Developer"   # engine/.cargo/config.toml の DEVELOPER_DIR と同じ
 
 # MotionBricks MLX 本体（engine が依存する model-rs）を取得する
@@ -62,6 +64,18 @@ setup_weights() {
   bash scripts/fetch_vaults.sh   # 箱を越える動作のBVH（取得済みなら飛ばす）
 }
 
+# MLX 版 MotionBricks の Python 環境（uv で third_party/motionbricks-mlx/.venv に作る）
+setup_python() {
+  if [ -x "$MB_PY" ] && "$MB_PY" -c "import motionbricks_mlx, mlx.core" >/dev/null 2>&1; then
+    echo "Python 環境: $MB_PY (準備済み)"; return
+  fi
+  if ! command -v uv >/dev/null; then
+    echo "uv が必要です（brew install uv、または https://docs.astral.sh/uv/ を参照）"; exit 1
+  fi
+  echo "MLX 版 MotionBricks の Python 環境を作ります（uv sync）"
+  (cd "$MB" && uv sync --package motionbricks-mlx)
+}
+
 # Xcode と Metal ツールチェーン（MLX の Metal シェーダのビルドに必要）
 check_xcode() {
   if [ ! -d "$XCODE_DEV" ]; then
@@ -102,6 +116,13 @@ engine_fresh() {
            -newer "$ENGINE_BIN" -print -quit)" ]
 }
 
+if [ "$1" == "--setup-engine" ] && [ "$2" != "rust" ]; then
+  setup_motionbricks
+  setup_weights
+  setup_python
+  exit 0
+fi
+
 if [ "$1" == "--build-engine" ] || [ "$1" == "--setup-engine" ]; then
   setup_motionbricks
   setup_weights
@@ -123,10 +144,13 @@ if [ ! -d node_modules/electron ] || [ ! -d node_modules/three ]; then
 fi
 
 if [ "$1" != "--web" ]; then
+  backend=mlx
+  [ "$1" == "--rust" ] && backend=rust
   # エンジンの準備に失敗してもアプリは起動する（リアルタイム生成以外は使える）
-  if ! bash "$ROOT/start.sh" --setup-engine; then
-    echo "警告: リアルタイム生成エンジンを準備できませんでした。上のメッセージを確認し、./start.sh --build-engine で再試行してください"
+  if ! bash "$ROOT/start.sh" --setup-engine "$backend"; then
+    echo "警告: リアルタイム生成エンジン（$backend）を準備できませんでした。上のメッセージを確認して、もう一度起動してください"
   fi
+  export CHARA_ENGINE_BACKEND="$backend"
   exec npx electron .
 fi
 

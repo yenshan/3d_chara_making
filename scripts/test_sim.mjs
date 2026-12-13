@@ -8,6 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
+import engineCommandModule from '../electron/engine-command.cjs';
+const { engineCommand } = engineCommandModule;
 import * as THREE from 'three';
 import { parseBVH, findLoop } from '../web/js/bvh.js';
 import { buildAdventurer } from '../web/js/adventurer.js';
@@ -181,13 +183,13 @@ check(s.nan === 0 && c.nan === 0, 'no NaN in cloth after 10 s');
 check(s.maxStretch < 1.5 && c.maxStretch < 1.5, `cloth stretch bounded (skirt ${s.maxStretch.toFixed(3)}, cape ${c.maxStretch.toFixed(3)})`);
 console.log(`  info ${ms.toFixed(2)} ms/frame (pose + both cloths), hips now ${fig.world(SOMA.hips).toArray().map((x) => x.toFixed(2)).join(', ')}`);
 
-// ---------------------------------------------------------------- live engine (engine/, Rust)
-const ENGINE = path.join(WEB, '..', 'third_party', 'motionbricks-mlx', 'model-rs', 'target', 'release', 'chara-engine');
-if (!fs.existsSync(ENGINE)) {
-  console.log('\nlive engine: skipped (not built: ./start.sh --build-engine)');
+// ---------------------------------------------------------------- live engine (MLX by default; CHARA_ENGINE_BACKEND=rust)
+const engineCmd = engineCommand();
+if (engineCmd.missing) {
+  console.log(`\nlive engine (${engineCmd.backend}): skipped (${engineCmd.missing})`);
 } else {
-  console.log('\nlive engine');
-  const proc = spawn(ENGINE, ['bfloat16'], { stdio: ['pipe', 'pipe', 'ignore'] });
+  console.log(`\nlive engine (${engineCmd.backend})`);
+  const proc = spawn(engineCmd.cmd, engineCmd.args, { stdio: ['pipe', 'pipe', 'ignore'] });
   const it = readline.createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
   const next = async () => JSON.parse((await it.next()).value);
   const send = (o) => proc.stdin.write(JSON.stringify(o) + '\n');

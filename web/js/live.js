@@ -1,4 +1,4 @@
-// Live motion: frames generated on request by the MotionBricks engine process (engine/, Rust + Metal),
+// Live motion: frames generated on request by the MotionBricks engine process (engine_mlx/, MLX; or engine/, Rust),
 // reached through the Electron preload bridge (window.engine). Frames arrive at 30 Hz in batches and
 // are played with interpolation; a few frames are kept ahead so playback never waits for generation.
 

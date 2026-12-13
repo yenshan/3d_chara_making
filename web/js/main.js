@@ -202,7 +202,7 @@ async function loadMotion(name) {
     loop = null;
     rootOffset = new THREE.Vector3();
     info.textContent = '↑: 前進（30・75・90cmの箱を自動で乗り越え）  ↓: 振り返る  ←/→: 30度旋回（長押しで連続）  Space: パンチ  WASD: 移動（カメラ基準）  Shift: 走る/歩く  クリック: そこへ歩く';
-    if (!live.vaults) info.textContent = '箱のデータがありません。./start.sh --build-engine で更新してください。';
+    if (!live.vaults) info.textContent = '箱のデータがありません。./start.sh を起動し直して取得してください。';
     restarting = false;
     buildGarments();
     return;
